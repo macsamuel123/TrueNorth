@@ -86,8 +86,7 @@ jobs:
         env:
           TF_VAR_aws_region: ${{ env.AWS_REGION }}
           TF_VAR_container_image: ${{ steps.build-image.outputs.image }}
-          TF_VAR_openai_api_key: ${{ secrets.OPENAI_API_KEY }}
-          TF_VAR_database_url: ${{ secrets.DATABASE_URL }}
+         
         run: |
           terraform init
           terraform apply -auto-approve
