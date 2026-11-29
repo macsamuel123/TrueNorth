@@ -98,7 +98,7 @@ Regulated finance needs more than a good answer. It needs to show what the syste
 | Control | How it works | Where |
 |---|---|---|
 | PII masking | Recursively masks sensitive keys (SIN, email, phone, address, birth year), regex-redacts SIN and email patterns in free text, and truncates account IDs to their last four digits, all before data reaches the LLM | `app/governance.py` |
-| Row-level security context | Each tool call binds `app.current_member_id` to the transaction with `set_config`. Postgres RLS policies that enforce it are on the roadmap.
+| Row-level security context | Each tool call binds `app.current_member_id` to the transaction with `set_config`. Postgres RLS policies that enforce it are on the roadmap. | `app/governance.py` |
 | Audit trail | Every tool call, successful or failed, writes session ID, actor, tool name, masked input, output summary and status to `agent_audit_log` | `app/governance.py`, `app/mcp_server.py` |
 | Advice guardrail | Personal investment advice is refused and referred to a licensed advisor | `app/guardrail.py` |
 | Human review flag | Low confidence, failed quote checks or low grades set `needs_review` | `app/pipeline.py` |
@@ -156,6 +156,8 @@ push / PR ──▶ test job: pytest (PII masking + TFSA room cases against a se
 ```
 
 Terraform (`infra/`) provisions the VPC, public subnet, internet gateway, security group (port 8000), IAM execution role, CloudWatch log group, ECS cluster, task definition and service. Terraform state is stored remotely, and secrets come from SSM Parameter Store at runtime, never from the image or the repository.
+
+CI authenticates to AWS with GitHub OIDC, not stored access keys. Each run exchanges a short-lived GitHub token for temporary credentials, and the `github-deploy` role's trust policy only accepts tokens from this repository's `main` branch, pinned by GitHub's immutable owner and repository IDs. The OIDC provider, the `github-deploy` role and the Terraform state bucket are bootstrapped manually; everything else is managed by Terraform.
 
 ## Evaluation
 
