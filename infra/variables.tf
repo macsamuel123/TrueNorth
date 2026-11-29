@@ -12,5 +12,5 @@ variable "container_image" {
 variable "desired_count" {
   description = "Number of API tasks to run (0 to stop, 1 to run)"
   type        = number
-  default     = 1
+  default     = 0
 }
