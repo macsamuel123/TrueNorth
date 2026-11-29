@@ -27,7 +27,7 @@ https://github.com/user-attachments/assets/480aa0d3-8f36-4615-89d1-a26f72ce4dac
 - **Acts as an agent.** A LangGraph ReAct agent discovers and calls tools exposed by an MCP server: list members, get accounts, calculate TFSA room, search CRA guidance. It calls independent tools in parallel.
 - **Searches by meaning, not keywords.** Asked "What happens if I put too much money in my TFSA?", it finds the guide's rules on the "excess TFSA amount" (page 18), quotes them exactly and passes citation verification, even though the question never uses those words. The Q&A pipeline does this with hand-written NumPy vector search; the agent's tool does it over pgvector.
 - **Reads from a lakehouse.** A Databricks medallion pipeline (bronze → silver → gold) builds curated tables of contribution limits and Bank of Canada policy rates, then syncs them into Postgres for the agent.
-- **Governs every tool call.** PII is masked before anything reaches the LLM, each request binds a member-scoped context for row-level security, and every call is written to an append-only audit log.
+- **Governs every tool call.** PII is masked before anything reaches the LLM, each tool call binds the acting member's ID to the database session (ready for row-level security policies), and every call is written to an append-only audit log.
 - **Ships like production.** GitHub Actions runs the test suite on every push and pull request. Pushes to `main` then build a Docker image, push it to ECR and apply Terraform to deploy on ECS Fargate.
 
 ## Architecture
@@ -94,7 +94,7 @@ Regulated finance needs more than a good answer. It needs to show what the syste
 | Control | How it works | Where |
 |---|---|---|
 | PII masking | Recursively masks sensitive keys (SIN, email, phone, address, birth year), regex-redacts SIN and email patterns in free text, and truncates account IDs to their last four digits, all before data reaches the LLM | `app/governance.py` |
-| Row-level security context | Each tool call binds `app.current_member_id` to the transaction with `set_config`, so Postgres RLS policies can scope rows to the acting member | `app/governance.py` |
+| Row-level security context | Each tool call binds `app.current_member_id` to the transaction with `set_config`. Postgres RLS policies that enforce it are on the roadmap.
 | Audit trail | Every tool call, successful or failed, writes session ID, actor, tool name, masked input, output summary and status to `agent_audit_log` | `app/governance.py`, `app/mcp_server.py` |
 | Advice guardrail | Personal investment advice is refused and referred to a licensed advisor | `app/guardrail.py` |
 | Human review flag | Low confidence, failed quote checks or low grades set `needs_review` | `app/pipeline.py` |
