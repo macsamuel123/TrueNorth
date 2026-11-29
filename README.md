@@ -329,4 +329,5 @@ python -m evals.run_evals         # LLM evals, about 45 calls
 
 ---
 
-Built by **Fortune Macsamuel** · [LinkedIn](#) · [GitHub](https://github.com/macsamuel123)
+Built by **Fortune Macsamuel** ·
+[LinkedIn](https://www.linkedin.com/in/fortune-macsamuel-b598b6334/) · [GitHub](https://github.com/macsamuel123)
