@@ -15,7 +15,7 @@ env:
 jobs:
 # Job 1: Automated Evals, Governance & Unit Tests
   test-and-eval:
-    name: Run Governance & Agent Evals
+    name: Unit tests (Neon branch)
     runs-on: ubuntu-latest
 
     steps:
@@ -33,13 +33,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest
 
+      - name: Create Neon branch for this run
+        id: neon
+        uses: neondatabase/create-branch-action@v6
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          branch_name: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          username: neondb_owner
+          database: neondb
+          api_key: ${{ secrets.NEON_API_KEY }}
+
       - name: Run Deterministic Governance & Tool Tests
         env:
           PYTHONPATH: .
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL: ${{ steps.neon.outputs.db_url }}
         run: |
           pytest tests/
+
+
+      - name: Delete Neon branch
+        if: always()
+        uses: neondatabase/delete-branch-action@v3
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          branch: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          api_key: ${{ secrets.NEON_API_KEY }}
 
   # Job 2: Build Docker Image & Apply Terraform (Only on push to main)
   deploy-aws:
