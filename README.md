@@ -8,7 +8,9 @@ It started as a hand-built guardrailed RAG assistant over the CRA's TFSA guide. 
 
 ![TrueNorth answering a question with a cited source](docs/screenshot.png)
 
-<img width="500" height="500" alt="response_from_agent" src="https://github.com/user-attachments/assets/a2574f48-3d01-49f7-aa58-9f915526b373" />
+<img width="600" alt="Live /ask response from the AWS ECS Fargate deployment" src="https://github.com/user-attachments/assets/a2574f48-3d01-49f7-aa58-9f915526b373" />
+
+*Live response from the ECS Fargate deployment: guardrail category, verified citations, grader confidence and audit flag.*
 
 ## Demo
 
