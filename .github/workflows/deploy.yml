@@ -39,7 +39,7 @@ jobs:
         with:
           project_id: ${{ vars.NEON_PROJECT_ID }}
           branch_name: ci-${{ github.run_id }}-${{ github.run_attempt }}
-          username: neondb_owner
+          role: neondb_owner
           database: neondb
           api_key: ${{ secrets.NEON_API_KEY }}
 
