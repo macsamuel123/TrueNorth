@@ -18,7 +18,7 @@ Classify the user's question into exactly one category:
 Respond only in JSON: {"category": "...", "reason": "..."}"""
 
 
-def build_few_shots(examples):
+def few_shots_builder_cfa(examples):
     shots = []
     for ex in examples:
         shots.append({"role": "user", "content": ex["question"]})
@@ -29,7 +29,7 @@ def build_few_shots(examples):
 
 def check_financial_advice(question):
   messages = [{"role": "system", "content": GUARDRAIL_SYS}]
-  messages+=build_few_shots(examples_scenarios)
+  messages+=few_shots_builder_cfa(examples_scenarios)
   usr_prompt={"role":"user","content": question}
   messages.append(usr_prompt)
   return call_json(messages)
@@ -51,4 +51,39 @@ def escalation_advisor(question, result):
                 {"role": "user", "content": f"Question: {question}\nClassification: {json.dumps(result)}"},
             ]
 
+  return call_json(messages)
+
+ROUTER_SYS = """
+You route questions for a TFSA assistant.
+Decide whether answering requires this member's own records
+(balances, contributions, withdrawals, accounts, dates they opened accounts).
+
+Return JSON only: {"needs_member_data": true} or {"needs_member_data": false}
+
+Questions about TFSA rules are false, even when phrased with "I" or "my"
+(e.g. "Can I hold bonds in my TFSA?" is answered by the rules, not by records).
+"""
+
+router_examples = [
+    {"question": "How much TFSA room do I have left this year?", "needs_member_data": True},
+    {"question": "What's the balance in my TFSA?", "needs_member_data": True},
+    {"question": "Did I over-contribute to my TFSA?", "needs_member_data": True},
+    {"question": "What is the TFSA dollar limit for 2024?", "needs_member_data": False},
+    {"question": "How is unused TFSA room carried forward?", "needs_member_data": False},
+    {"question": "Can I hold bonds in my TFSA?", "needs_member_data": False},
+]
+
+def few_shot_builder_rm(examples):
+  shots=[]
+  for ex in examples:
+    shots.append({"role":"user","content":ex["question"]})
+    shots.append({"role": "assistant",
+              "content": json.dumps({"needs_member_data": ex["needs_member_data"]})})
+  return shots
+
+def route_message(question):
+  messages = [{"role": "system", "content": ROUTER_SYS}]
+  messages+=few_shot_builder_rm(router_examples)
+  usr_prompt={"role":"user","content": question}
+  messages.append(usr_prompt)
   return call_json(messages)

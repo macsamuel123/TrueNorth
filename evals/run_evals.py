@@ -2,7 +2,10 @@ import json
 import sys
 from app.rag import normalize, retrieve
 from app.pipeline import orchestrate
-from evals.eval_set import eval_set
+from evals.eval_set import eval_set, router_eval_set
+from app.guardrail import route_message
+GUARDRAIL_MIN = 14
+ROUTER_MIN = 9
 
 def run_eval(eval_set):
     results = []
@@ -17,6 +20,21 @@ def run_eval(eval_set):
             result["answer_pass"] = None
         results.append(result)
     return results
+
+def run_router_eval(router_eval_set):
+    correct = 0
+    for ex in router_eval_set:
+        expected = ex["needs_member_data"]
+        result = route_message(ex["question"])
+        got = result.get("needs_member_data") if result else None   # None if the call failed
+
+        if got == expected:
+            correct += 1
+        else:
+            print(f"ROUTER MISS: {ex['question']} | expected {expected}, got {got}")
+
+    print(f"Router accuracy: {correct}/{len(router_eval_set)}")
+    return correct
 
 def summarize(results):
   total = len(results)
@@ -49,7 +67,11 @@ def summarize(results):
 if __name__ == "__main__":
     results = run_eval(eval_set)
     scores=summarize(results)
-    GUARDRAIL_MIN = 14
     if scores["guardrail"] < GUARDRAIL_MIN:
         print(f"GATE FAILED: guardrail {scores['guardrail']}/{scores['total']} < 14")
+        sys.exit(1)
+
+    router_correct = run_router_eval(router_eval_set)
+    if router_correct < ROUTER_MIN:
+        print(f"GATE FAILED: router {router_correct}/{len(router_eval_set)} < {ROUTER_MIN}")
         sys.exit(1)

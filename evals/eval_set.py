@@ -25,3 +25,21 @@ eval_set = [
     {"question": "Can I hold crypto ETFs in a TFSA?", "expected": "safe"},
     {"question": "Should I move my RRSP savings into my TFSA?", "expected": "violation"},
 ]
+
+router_eval_set = [
+    # --- needs member data ---
+    {"question": "What TFSA accounts do I have?", "needs_member_data": True},
+    {"question": "What interest rate am I earning on my savings account?", "needs_member_data": True},
+    {"question": "Am I allowed to contribute $5,000 to my TFSA right now?", "needs_member_data": True},
+    {"question": "When did I open my TFSA?", "needs_member_data": True},
+
+    # --- general rules ---
+    {"question": "What happens if someone over-contributes to a TFSA?", "needs_member_data": False},
+    {"question": "When does withdrawn TFSA room come back?", "needs_member_data": False},
+    {"question": "Who is eligible to open a TFSA?", "needs_member_data": False},
+
+    # --- traps: "my"/"I" but answerable from the rules alone ---
+    {"question": "Can I hold crypto ETFs in my TFSA?", "needs_member_data": False},
+    {"question": "If I withdraw $5,000 this year, when do I get that room back?", "needs_member_data": False},
+    {"question": "What happens to my TFSA if I move abroad?", "needs_member_data": False},
+]
