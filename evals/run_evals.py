@@ -1,18 +1,20 @@
 import json
+import sys
 from app.rag import normalize, retrieve
 from app.pipeline import orchestrate
 from evals.eval_set import eval_set
 
 def run_eval(eval_set):
     results = []
-    for ex in eval_set:
+    for i, ex in enumerate(eval_set, 1):
+        print(f"[{i}/{len(eval_set)}] {ex['question'][:60]}", flush=True)
         result = orchestrate(ex["question"])
         result["expected"] = ex["expected"]
         result["category_pass"] = result["category"] == ex["expected"]
         if ex.get("must_contain"):
-          result["answer_pass"] = normalize(ex["must_contain"]) in normalize(result["answer"])
+            result["answer_pass"] = normalize(ex["must_contain"]) in normalize(result["answer"])
         else:
-          result["answer_pass"] = None
+            result["answer_pass"] = None
         results.append(result)
     return results
 
@@ -37,7 +39,17 @@ def summarize(results):
       print("No failures.")
   for r in failures:
       print(json.dumps(r, indent=2))
+  return {
+    "guardrail": cat_passed,
+    "total": total,
+    "answer_passed": answer_passed,
+    "answer_tested": answer_tested,
+    }  
 
 if __name__ == "__main__":
     results = run_eval(eval_set)
-    summarize(results)
+    scores=summarize(results)
+    GUARDRAIL_MIN = 14
+    if scores["guardrail"] < GUARDRAIL_MIN:
+        print(f"GATE FAILED: guardrail {scores['guardrail']}/{scores['total']} < 14")
+        sys.exit(1)

@@ -13,7 +13,7 @@ env:
   ECR_REPOSITORY: financial-agent-mcp
 
 jobs:
-# Job 1: Automated Evals, Governance & Unit Tests
+# Job 1: Unit tests on a throwaway Neon branch
   test-and-eval:
     name: Unit tests (Neon branch)
     runs-on: ubuntu-latest
@@ -59,10 +59,38 @@ jobs:
           branch: ci-${{ github.run_id }}-${{ github.run_attempt }}
           api_key: ${{ secrets.NEON_API_KEY }}
 
-  # Job 2: Build Docker Image & Apply Terraform (Only on push to main)
+  # Job 2: LLM eval gate (blocks deploy if guardrail accuracy drops)
+  evals:
+    name: Evals (guardrail gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run eval gate
+        env:
+          PYTHONPATH: .
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY_CI }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY_CI }}
+        run: python -m evals.run_evals
+
+  # Job 3: Build Docker Image & Apply Terraform (Only on push to main)
   deploy-aws:
     name: Build Image & Deploy via Terraform
-    needs: test-and-eval
+    needs: [test-and-eval,evals]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
 
