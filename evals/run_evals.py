@@ -1,7 +1,7 @@
 import json
 import sys
 from app.rag import normalize, retrieve
-from app.pipeline import orchestrate
+from app.graph import orchestrate
 from evals.eval_set import eval_set, router_eval_set
 from app.guardrail import route_message
 GUARDRAIL_MIN = 14
