@@ -33,7 +33,13 @@ class TrueNorthState(TypedDict, total=False):
     member_facts: Optional[dict]
 
 def retrieve_node(state: TrueNorthState) -> dict:
-    chunks = retrieve(state["question"], saved_chunks, matrix)
+    # Search with the question, plus the excess-tax topic when the member is over-contributed
+    query = state["question"]
+    facts = state.get("member_facts") or {}
+    if facts.get("status") == "over-contributed":
+        query += " excess TFSA amount tax 1% per month"
+
+    chunks = retrieve(query, saved_chunks, matrix)
     slim = [{k: v for k, v in c.items() if k != "embedding"} for c in chunks]
     return {"chunks": slim}
 
@@ -74,11 +80,17 @@ def grade_node(state: TrueNorthState)-> dict:
 
 def decide_node(state: TrueNorthState)-> dict:
    grade = state.get("grade")
+   final_answer=state["answer"]["answer"]
    needs_review = (state["review_low"]or
                    grade is None
                    or not state["verification"]["verified"]
                    or grade["confidence"]=="low")
-   return {"final_answer": state["answer"]["answer"], "needs_review":needs_review}
+   facts = state.get("member_facts") or {}
+   notice = facts.get("required_notice")
+   if notice and notice not in final_answer:
+        needs_review = True
+
+   return {"final_answer": final_answer, "needs_review":needs_review}
 
 def error_node(state: TrueNorthState)-> dict:
     final_answer="Something went wrong..."
@@ -96,8 +108,14 @@ def member_tools_node(state: TrueNorthState) -> dict:
             return {"member_facts": {"error": "member not found"}}
 
         accounts = get_member_accounts(conn, state["member_id"])
-
-    return {"member_facts": {"tfsa_room": room, "accounts": accounts}}
+    facts = {"tfsa_room": room, "accounts": accounts}
+    if room < 0:
+        facts["status"] = "over-contributed"
+        facts["excess_amount"] = -room
+        facts["required_notice"] = (f"You have over-contributed to your TFSA by ${-room:,.2f}. "
+                                    "An excess amount is taxed at 1% per month while it remains.")
+    return {"member_facts": facts}
+    
 
 # 5. Routing functions (after_classify, after_generate)
 def after_classify(state) -> str:

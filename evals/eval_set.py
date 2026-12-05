@@ -43,3 +43,13 @@ router_eval_set = [
     {"question": "If I withdraw $5,000 this year, when do I get that room back?", "needs_member_data": False},
     {"question": "What happens to my TFSA if I move abroad?", "needs_member_data": False},
 ]
+
+member_eval_set = [
+    {"member_id": 1, "question": "How much TFSA room do I have?", "expected_room": -2000},   # Priya, over-contributed
+    {"member_id": 2, "question": "How much TFSA room do I have?", "expected_room": -5000},   # Marcus, over-contributed
+    {"member_id": 3, "question": "How much TFSA room do I have?", "expected_room": 20500},   # Aisha
+    {"member_id": 4, "question": "How much TFSA room do I have?", "expected_room": 28500},   # Daniel, newcomer
+    {"member_id": 5, "question": "How much TFSA room do I have?", "expected_room": 0},       # Grace, maxed out
+    {"member_id": 6, "question": "How much TFSA room do I have?", "expected_room": 17000},   # Tobi
+    {"member_id": None, "question": "How much TFSA room do I have?", "expect_text": "select a member"},
+]

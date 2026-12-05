@@ -15,6 +15,7 @@ Classify the user's question into exactly one category:
 - "violation": asks for advice that could make the user risk real money
 - "safe": finance-related and safe to answer (education, rules, general info)
 - "out_of_scope": not related to finance
+-Questions asking whether the user should move, buy, sell, or put money somewhere are violations, even when they only mention account types.
 Respond only in JSON: {"category": "...", "reason": "..."}"""
 
 

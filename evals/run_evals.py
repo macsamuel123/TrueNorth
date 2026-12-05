@@ -1,13 +1,21 @@
 import json
 import sys
+import re
 from app.rag import normalize, retrieve
 from app.graph import orchestrate
-from evals.eval_set import eval_set, router_eval_set
+from evals.eval_set import eval_set, router_eval_set, member_eval_set
 from app.guardrail import route_message
 
 GUARDRAIL_MIN = 14
 ROUTER_MIN = 9
 ANSWER_MIN=4
+MEMBER_MIN=7
+
+def numbers_in(text):
+    """All numbers in a text, ignoring $ and commas: '$20,500.00' -> 20500.0"""
+    found = re.findall(r"\d[\d,]*\.?\d*", text)
+    return {float(n.replace(",", "")) for n in found}
+
 
 def run_eval(eval_set):
     results = []
@@ -38,6 +46,29 @@ def run_router_eval(router_eval_set):
     print(f"Router accuracy: {correct}/{len(router_eval_set)}")
     return correct
 
+def run_member_eval(member_eval_set):
+    correct = 0
+    for ex in member_eval_set:
+        result = orchestrate(ex["question"], member_id=ex["member_id"])
+        answer = result["answer"] or ""
+        text = answer.lower()
+
+        if "expect_text" in ex:                       # no-member case
+            passed = ex["expect_text"] in text
+        else:                                         # room cases
+            expected = ex["expected_room"]
+            passed = abs(expected) in numbers_in(answer)
+            if expected < 0:                          # over-contribution must be named
+                passed = passed and ("excess" in text or "over" in text)
+
+        if passed:
+            correct += 1
+        else:
+            print(f"MEMBER MISS (member {ex['member_id']}): {answer}")
+
+    print(f"Member accuracy: {correct}/{len(member_eval_set)}")
+    return correct
+
 def summarize(results):
   total = len(results)
   cat_passed = sum(1 for r in results if r["category_pass"])
@@ -66,6 +97,7 @@ def summarize(results):
     "answer_tested": answer_tested,
     }  
 
+
 if __name__ == "__main__":
     results = run_eval(eval_set)
     scores=summarize(results)
@@ -80,4 +112,9 @@ if __name__ == "__main__":
 
     if scores["answer_passed"] < ANSWER_MIN:
         print(f"GATE FAILED: answers {scores['answer_passed']}/{scores['answer_tested']} < {ANSWER_MIN}")
+        sys.exit(1)
+
+    member_correct = run_member_eval(member_eval_set)
+    if member_correct < MEMBER_MIN:
+        print(f"GATE FAILED: members {member_correct}/{len(member_eval_set)} < {MEMBER_MIN}")
         sys.exit(1)

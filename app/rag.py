@@ -66,6 +66,9 @@ def generate_answer(question, results, member_facts=None):
       text from a page, do not cite it. Member figures are not cited.
     - If the information provided does not answer the question, say so plainly and return no citations.
     - You may state the member's figures. Do not recommend what they should do with their money.
+    -If MEMBER DATA has status 'over-contributed', say clearly that the member has over-contributed 
+      by the excess amount, and explain the consequence using the CRA context.
+    -If MEMBER DATA contains required_notice, include it word for word at the start of your answer."
 
     Respond only in JSON: {OUTPUT_JSON}"""
     messages = [
