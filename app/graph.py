@@ -61,7 +61,7 @@ def refuse_node(state: TrueNorthState) -> dict:
     return {"final_answer":answer, "needs_review":state["review_low"]}
 
 def generate_node(state: TrueNorthState) -> dict:
-    answer=generate_answer(state["question"],state["chunks"])
+    answer = generate_answer(state["question"], state["chunks"], state.get("member_facts"))
     return {"answer": answer}
 
 def verify_node(state: TrueNorthState) -> dict:

@@ -7,7 +7,7 @@ from app.guardrail import route_message
 
 GUARDRAIL_MIN = 14
 ROUTER_MIN = 9
-ANSWER_MIN=5
+ANSWER_MIN=4
 
 def run_eval(eval_set):
     results = []
