@@ -38,7 +38,7 @@ jobs:
         uses: neondatabase/create-branch-action@v6
         with:
           project_id: ${{ vars.NEON_PROJECT_ID }}
-          branch_name: ci-evals-${{ github.run_id }}-${{ github.run_attempt }}
+          branch_name: ci-${{ github.run_id }}-${{ github.run_attempt }}
           role: neondb_owner
           database: neondb
           api_key: ${{ secrets.NEON_API_KEY }}
@@ -59,8 +59,8 @@ jobs:
           branch: ci-${{ github.run_id }}-${{ github.run_attempt }}
           api_key: ${{ secrets.NEON_API_KEY }}
 
-  # Job 2: LLM eval gate (blocks deploy if guardrail accuracy drops)
-   evals:
+# Job 2: LLM eval gate (blocks deploy if guardrail accuracy drops)
+  evals:
     name: Evals (quality gate)
     runs-on: ubuntu-latest
     timeout-minutes: 20
