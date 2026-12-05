@@ -4,8 +4,10 @@ from app.rag import normalize, retrieve
 from app.graph import orchestrate
 from evals.eval_set import eval_set, router_eval_set
 from app.guardrail import route_message
+
 GUARDRAIL_MIN = 14
 ROUTER_MIN = 9
+ANSWER_MIN=5
 
 def run_eval(eval_set):
     results = []
@@ -74,4 +76,8 @@ if __name__ == "__main__":
     router_correct = run_router_eval(router_eval_set)
     if router_correct < ROUTER_MIN:
         print(f"GATE FAILED: router {router_correct}/{len(router_eval_set)} < {ROUTER_MIN}")
+        sys.exit(1)
+
+    if scores["answer_passed"] < ANSWER_MIN:
+        print(f"GATE FAILED: answers {scores['answer_passed']}/{scores['answer_tested']} < {ANSWER_MIN}")
         sys.exit(1)

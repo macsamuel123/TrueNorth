@@ -1,11 +1,15 @@
 # 1. Imports
+import json
 from typing import TypedDict, Optional
 from langgraph.graph import StateGraph, START, END
 from app.config import STORE_PATH
 from app.ingest import load_store, build_matrix
-from app.guardrail import check_financial_advice, escalation_advisor
+from app.guardrail import check_financial_advice, escalation_advisor, route_message
 from app.rag import retrieve, generate_answer, verify_citations, grade_answer
 from app.pipeline import make_result
+from app.db import get_connection 
+from app.tools import calculate_tfsa_room, get_member_accounts
+from langgraph.graph import StateGraph, START, END
 
 # 2. Load the CRA chunks once, when the file is imported
 saved_chunks = load_store(STORE_PATH)
@@ -25,10 +29,13 @@ class TrueNorthState(TypedDict, total=False):
     grade: Optional[dict]
     needs_review: bool
     final_answer: Optional[str]
+    needs_member_data: bool
+    members_fact: Optional[dict]
 
 def retrieve_node(state: TrueNorthState) -> dict:
     chunks = retrieve(state["question"], saved_chunks, matrix)
-    return {"chunks": chunks}
+    slim = [{k: v for k, v in c.items() if k != "embedding"} for c in chunks]
+    return {"chunks": slim}
 
 # 4. Node functions (classify_node, refuse_node, retrieve_node, ...)
 def classify_node(state: TrueNorthState) -> dict:
@@ -38,6 +45,12 @@ def classify_node(state: TrueNorthState) -> dict:
     review=escalation_advisor(state["question"],classification)
     review_low= review is None or review["confidence"]=="low"
     return {"category": classification["category"], "review_low": review_low} 
+
+def route_node(state: TrueNorthState) -> dict:
+    result = route_message(state["question"])
+    if result is None:
+        return {"needs_member_data": state.get("member_id") is not None}
+    return {"needs_member_data": result.get("needs_member_data", True)}
 
 def refuse_node(state: TrueNorthState) -> dict:
     if state["category"] == "violation":
@@ -70,6 +83,22 @@ def decide_node(state: TrueNorthState)-> dict:
 def error_node(state: TrueNorthState)-> dict:
     final_answer="Something went wrong..."
     return {"final_answer":final_answer,"needs_review":True}
+
+def ask_for_member_node(state: TrueNorthState) -> dict:
+    final_answer= "This question is about your own account. Please select a member to get a personal answer."
+    return {"final_answer":final_answer, "needs_review":False}
+
+def member_tools_node(state: TrueNorthState) -> dict:
+    with get_connection() as conn:
+        try:
+            room = calculate_tfsa_room(conn, state["member_id"])
+        except ValueError:
+            return {"member_facts": {"error": "member not found"}}
+
+        accounts = get_member_accounts(conn, state["member_id"])
+
+    return {"member_facts": {"tfsa_room": room, "accounts": accounts}}
+
 # 5. Routing functions (after_classify, after_generate)
 def after_classify(state) -> str:
     if state.get("category") is None:
@@ -83,9 +112,14 @@ def after_generate(state) -> str:
         return "error"
     return "ok"
 
+def after_route(state)-> str:
+    if not state.get("needs_member_data"):
+        return "retrieve"
+    if state.get("member_id") is None:
+        return "ask_for_member"
+    return "member_tools"
+    
 # 6. Build and compile the graph
-from langgraph.graph import StateGraph, START, END
-
 builder = StateGraph(TrueNorthState)
 builder.add_node("classify", classify_node)
 builder.add_node("refuse", refuse_node)
@@ -95,20 +129,34 @@ builder.add_node("verify", verify_node)
 builder.add_node("grade", grade_node)
 builder.add_node("decide",decide_node)
 builder.add_node("error", error_node)
+builder.add_node("route", route_node)
+builder.add_node("ask_for_member", ask_for_member_node)  
+builder.add_node("member_tools", member_tools_node) 
 
 builder.add_edge(START, "classify")
 builder.add_conditional_edges("classify", after_classify,
-                              {"error": "error", "refuse": "refuse", "answer": "retrieve"})
+                              {"error": "error", "refuse": "refuse", "answer": "route"})
+
+builder.add_conditional_edges("route", after_route,          
+                              {"retrieve": "retrieve",
+                               "ask_for_member": "ask_for_member",
+                               "member_tools": "member_tools"})
+
+builder.add_edge("member_tools", "retrieve") 
 builder.add_edge("retrieve", "generate")
+
 # ... conditional edge after generate, then verify → grade → decide
 builder.add_conditional_edges("generate", after_generate,
                               {"error":"error", "ok": "verify"})
+
 builder.add_edge("verify","grade")
 builder.add_edge("grade","decide")
 # ... and refuse, error, decide each → END
+
 builder.add_edge("decide", END)
 builder.add_edge("refuse",END)
 builder.add_edge("error", END)
+builder.add_edge("ask_for_member", END) 
 
 graph = builder.compile()
 # 7. orchestrate(question, member_id=None)
