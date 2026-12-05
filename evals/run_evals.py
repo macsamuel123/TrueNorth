@@ -5,16 +5,12 @@ from app.rag import normalize, retrieve
 from app.graph import orchestrate
 from evals.eval_set import eval_set, router_eval_set, member_eval_set
 from app.guardrail import route_message
+from app.rag import numbers_in
 
 GUARDRAIL_MIN = 14
 ROUTER_MIN = 9
 ANSWER_MIN=4
 MEMBER_MIN=7
-
-def numbers_in(text):
-    """All numbers in a text, ignoring $ and commas: '$20,500.00' -> 20500.0"""
-    found = re.findall(r"\d[\d,]*\.?\d*", text)
-    return {float(n.replace(",", "")) for n in found}
 
 
 def run_eval(eval_set):

@@ -5,7 +5,7 @@ from langgraph.graph import StateGraph, START, END
 from app.config import STORE_PATH
 from app.ingest import load_store, build_matrix
 from app.guardrail import check_financial_advice, escalation_advisor, route_message
-from app.rag import retrieve, generate_answer, verify_citations, grade_answer
+from app.rag import retrieve, generate_answer, verify_citations, grade_answer,numbers_in
 from app.pipeline import make_result
 from app.db import get_connection 
 from app.tools import calculate_tfsa_room, get_member_accounts
@@ -87,8 +87,16 @@ def decide_node(state: TrueNorthState)-> dict:
                    or grade["confidence"]=="low")
    facts = state.get("member_facts") or {}
    notice = facts.get("required_notice")
+   allowed = (numbers_in(state["question"])
+           | numbers_in(json.dumps(state.get("member_facts") or {}, default=str))
+           | numbers_in(" ".join(c["text"] for c in state.get("chunks", []))))
+
+   if numbers_in(final_answer)-allowed:
+       needs_review=True
+
    if notice and notice not in final_answer:
         needs_review = True
+
 
    return {"final_answer": final_answer, "needs_review":needs_review}
 
@@ -177,6 +185,7 @@ builder.add_edge("error", END)
 builder.add_edge("ask_for_member", END) 
 
 graph = builder.compile()
+
 # 7. orchestrate(question, member_id=None)
 def orchestrate(question, member_id=None):
     state = graph.invoke({"question": question, "member_id": member_id})
