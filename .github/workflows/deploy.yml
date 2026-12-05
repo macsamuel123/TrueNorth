@@ -38,7 +38,7 @@ jobs:
         uses: neondatabase/create-branch-action@v6
         with:
           project_id: ${{ vars.NEON_PROJECT_ID }}
-          branch_name: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          branch_name: ci-evals-${{ github.run_id }}-${{ github.run_attempt }}
           role: neondb_owner
           database: neondb
           api_key: ${{ secrets.NEON_API_KEY }}
@@ -60,10 +60,10 @@ jobs:
           api_key: ${{ secrets.NEON_API_KEY }}
 
   # Job 2: LLM eval gate (blocks deploy if guardrail accuracy drops)
-  evals:
-    name: Evals (guardrail gate)
+   evals:
+    name: Evals (quality gate)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -80,12 +80,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Create Neon branch for evals
+        id: neon
+        uses: neondatabase/create-branch-action@v6
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          branch_name: ci-evals-${{ github.run_id }}-${{ github.run_attempt }}
+          role: neondb_owner
+          database: neondb
+          api_key: ${{ secrets.NEON_API_KEY }}
+
       - name: Run eval gate
         env:
           PYTHONPATH: .
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY_CI }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY_CI }}
+          DATABASE_URL: ${{ steps.neon.outputs.db_url }}
         run: python -m evals.run_evals
+
+      - name: Delete Neon branch
+        if: always()
+        uses: neondatabase/delete-branch-action@v3
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          branch: ci-evals-${{ github.run_id }}-${{ github.run_attempt }}
+          api_key: ${{ secrets.NEON_API_KEY }}
 
   # Job 3: Build Docker Image & Apply Terraform (Only on push to main)
   deploy-aws:
