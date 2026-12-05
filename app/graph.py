@@ -30,7 +30,7 @@ class TrueNorthState(TypedDict, total=False):
     needs_review: bool
     final_answer: Optional[str]
     needs_member_data: bool
-    members_fact: Optional[dict]
+    member_facts: Optional[dict]
 
 def retrieve_node(state: TrueNorthState) -> dict:
     chunks = retrieve(state["question"], saved_chunks, matrix)
@@ -69,7 +69,7 @@ def verify_node(state: TrueNorthState) -> dict:
     return {"verification":verification}
 
 def grade_node(state: TrueNorthState)-> dict:
-    grade=grade_answer(state["question"],state["chunks"],state["answer"])
+    grade=grade_answer(state["question"],state["chunks"],state["answer"],state.get("member_facts"))
     return {"grade": grade}
 
 def decide_node(state: TrueNorthState)-> dict:

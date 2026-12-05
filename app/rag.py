@@ -51,7 +51,7 @@ def generate_answer(question, results, member_facts=None):
     if not low_retrieval:
         parts.append(f"CRA CONTEXT:\n{build_context(results)}")
     parts.append(f"QUESTION: {question}")
-    sys_prompt = f"""You answer questions about Canadian TFSAs.
+    ANSWER_SYS = f"""You answer questions about Canadian TFSAs.
 
     You may receive two kinds of input:
     1. MEMBER DATA: figures from the bank's records about this member.
@@ -92,18 +92,32 @@ def verify_citations(answer, results):
   return {"verified": len(failed) == 0, "failed": failed}
 
 
-def grade_answer(question,results,answer):
-  sys_prompt="""Review an answer generated from retrieved context. Judge only
-  whether the answer is fully supported by the context and actually answers the
-  question. Do not use your own knowledge. If any claim in the answer cannot be
-  verified from the context, rate it low. Rate how well the answer is supported by the context:
-  “high”: every claim is directly supported by the context,
-  “medium”: the answer is partly supported or incomplete,
-   or “low”: any claim is unsupported by or contradicts the context.
-  Low means a human should review it. Respond only in JSON:
-   {"confidence": "...", "reason": "..."}
-  """
-  messages=[{"role":"system","content":sys_prompt},
-            {"role":"user","content":"Context:"+build_context(results)+"\nQuestion:"+question+"\nAnswer:"+json.dumps(answer)}]
+def grade_answer(question,results,answer, member_facts=None):
+  GRADER_SYS = """You review an answer to a question about Canadian TFSAs.
+
+    You may receive two kinds of input:
+    1. MEMBER DATA: figures from the bank's records about this member.
+    2. CRA CONTEXT: excerpts from the CRA TFSA guide, with page numbers.
+
+    Judge only whether the answer is fully supported by these inputs and actually
+    answers the question. Do not use your own knowledge.
+
+    Rules:
+    - A member figure (room, balance, account) is supported only if it matches
+      MEMBER DATA exactly. Any other number for the member is unsupported.
+    - A rule or explanation is supported only if the CRA CONTEXT states it.
+    - If the answer says it cannot answer, but the inputs contain the information
+      needed, it does not answer the question: rate it low.
+
+    Ratings:
+    - "high": every claim is directly supported and the question is answered.
+    - "medium": the answer is supported but incomplete.
+    - "low": any claim is unsupported or contradicts the inputs, or the answer
+      fails to answer a question the inputs could answer.
+
+    Low means a human should review it.
+    Respond only in JSON: {"confidence": "...", "reason": "..."}"""
+  messages=[{"role":"system","content":GRADER_SYS},
+              {"role":"user","content":"Context:"+build_context(results)+"\nQuestion:"+question+"\nAnswer:"+json.dumps(answer)+"\nMember_fact:"+json.dumps(member_facts, default=str)}]
   return call_json(messages)
 
