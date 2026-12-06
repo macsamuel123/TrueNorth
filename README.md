@@ -2,9 +2,9 @@
 
 **A governed AI financial agent for Canadian accounts.**
 
-TrueNorth answers questions about Canadian registered accounts (TFSA, RRSP, FHSA) and works with a member's account data. It doesn't guess. Every limit and calculation comes from a database rather than the model's memory, every answer from the CRA guide is backed by an exact quote that's checked in code, and every tool call the agent makes is masked for PII and written to an audit log.
+TrueNorth answers questions about Canadian registered accounts (TFSA, RRSP, FHSA) and about a member's own accounts. It doesn't guess. Every limit and calculation comes from a database rather than the model's memory, every answer from the CRA guide is backed by an exact quote that's checked in code, and every number shown to a member is checked against its source before it goes out.
 
-It started as a hand-built guardrailed RAG assistant over the CRA's TFSA guide. It's now a production-style system: a LangGraph agent calling tools over MCP, semantic search over pgvector, a governed Postgres data layer fed by a Databricks lakehouse, CI/CD with tests on every push, and infrastructure as code deploying to AWS ECS Fargate.
+It started as a hand-built guardrailed RAG assistant over the CRA's TFSA guide. It's now a production-style system: a governed LangGraph state graph that answers rule questions and personal account questions, a governed Postgres data layer fed by a Databricks lakehouse, MCP tools for external agents, CI/CD with unit tests and an LLM quality gate on every push, and infrastructure as code deploying to AWS ECS Fargate.
 
 ![TrueNorth answering a question with a cited source](docs/screenshot.png)
 
@@ -27,35 +27,32 @@ https://github.com/user-attachments/assets/480aa0d3-8f36-4615-89d1-a26f72ce4dac
 - **Refuses risky advice.** A few-shot classifier separates "what are the rules?" (safe) from "what should I do with my money?" (personal investment advice), then routes or refuses.
 - **Answers only from the source.** Retrieval over the CRA TFSA guide, a calibrated relevance threshold, and generation constrained to retrieved context.
 - **Proves its citations.** Each citation must include an exact quote, verified against the cited page in plain Python, with no LLM involved.
+- **Answers personal questions without letting the model choose whose data it reads.** A router decides whether a question needs the member's own records. The member comes from the request, never from the model. Code fetches that member's figures, and the model only explains them. With no member selected, it asks for one instead of guessing.
 - **Calculates from data, not memory.** TFSA contribution room is computed in Python and SQL from annual limits, contributions and withdrawals stored in Postgres.
-- **Acts as an agent.** A LangGraph ReAct agent discovers and calls tools exposed by an MCP server: list members, get accounts, calculate TFSA room, search CRA guidance. It calls independent tools in parallel.
-- **Searches by meaning, not keywords.** Asked "What happens if I put too much money in my TFSA?", it finds the guide's rules on the "excess TFSA amount" (page 18), quotes them exactly and passes citation verification, even though the question never uses those words. The Q&A pipeline does this with hand-written NumPy vector search; the agent's tool does it over pgvector.
-- **Reads from a lakehouse.** A Databricks medallion pipeline (bronze → silver → gold) builds curated tables of contribution limits and Bank of Canada policy rates, then syncs them into Postgres for the agent.
-- **Governs every tool call.** PII is masked before anything reaches the LLM, each tool call binds the acting member's ID to the database session (ready for row-level security policies), and every call is written to an append-only audit log.
-- **Ships like production.** GitHub Actions runs the test suite on every push and pull request. Pushes to `main` then build a Docker image, push it to ECR and apply Terraform to deploy on ECS Fargate.
+- **Never lets a correct number mislead.** When a member has over-contributed, code writes the warning ("You have over-contributed by $2,000. An excess amount is taxed at 1% per month"), the prompt requires it word for word, and code checks it's in the answer.
+- **Checks every number.** Every number in an answer must appear in the member's data, the CRA excerpts or the question itself. Anything else sends the answer to human review.
+- **Searches by meaning, not keywords.** Asked "What happens if I put too much money in my TFSA?", it finds the guide's rules on the "excess TFSA amount" (page 18), quotes them exactly and passes citation verification, even though the question never uses those words.
+- **Reads from a lakehouse.** A Databricks medallion pipeline (bronze → silver → gold) builds curated tables of contribution limits and Bank of Canada policy rates, then syncs them into Postgres.
+- **Exposes governed tools over MCP.** An MCP server offers the same tools to any MCP client, with PII masking, a member context for row-level security and an append-only audit log on every call.
+- **Ships like production.** Every push runs unit tests on a throwaway copy of the database and an LLM quality gate. Pushes to `main` then build a Docker image, push it to ECR and apply Terraform to deploy on ECS Fargate, authenticated with OIDC instead of stored keys.
 
 ## Architecture
 
 ```
                     ┌──────────────────────────── AWS ─────────────────────────────┐
  Streamlit UI ─HTTP─▶  FastAPI (/ask, /members, /health) on ECS Fargate            │
-                    │        │                                                     │
+ (member picker)    │        │  question + member_id (from the request)            │
                     │        ▼                                                     │
-                    │   orchestrate()                                              │
-                    │   guardrail → escalation review → route                      │
-                    │   → retrieve → threshold → grounded answer                   │
-                    │   → quote verification → answer grading → needs_review       │
+                    │   LangGraph state graph (app/graph.py)                       │
+                    │   classify ─┬─ violation / out of scope ──▶ refuse           │
+                    │             └─ safe ──▶ route                                │
+                    │                   ├─ general question ──────────▶ retrieve   │
+                    │                   ├─ personal, no member ──▶ ask_for_member  │
+                    │                   └─ personal + member ──▶ member_tools      │
+                    │                                             └──▶ retrieve    │
+                    │   retrieve → generate → verify → grade → decide              │
                     └──────────────────────────────────────────────────────────────┘
-
- LangGraph agent ──MCP (stdio)──▶  MCP server: "Canadian Financial Intelligence"
-                                     ├─ mcp_list_members
-                                     ├─ mcp_get_member_accounts
-                                     ├─ mcp_calculate_tfsa_room
-                                     └─ mcp_search_cra_knowledge
-                                              │
-                                   governance layer (every call)
-                                   mask_pii → set_rls_context → log_agent_action
-                                              │
+                                              │ member_tools (code, not the model)
                                               ▼
                                   PostgreSQL + pgvector (Neon)
                members · accounts · transactions · annual_limits
@@ -66,30 +63,40 @@ https://github.com/user-attachments/assets/480aa0d3-8f36-4615-89d1-a26f72ce4dac
                                               │
               Databricks lakehouse: bronze → silver → gold
               CRA limits · Bank of Canada rates · synthetic core banking
+
+ MCP clients / demo agent ──MCP (stdio)──▶  MCP server: "Canadian Financial Intelligence"
+                                              ├─ mcp_list_members
+                                              ├─ mcp_get_member_accounts
+                                              ├─ mcp_calculate_tfsa_room
+                                              └─ mcp_search_cra_knowledge
+                                        governance layer (every call)
+                                        mask_pii → set_rls_context → log_agent_action
 ```
 
 ### The two entry points
 
-**1. The guardrailed Q&A pipeline** (`app/pipeline.py`, served by `app/api.py`) handles questions about the rules:
+**1. The governed state graph** (`app/graph.py`, served by `app/api.py`) is the production path. It handles questions about the rules and about a member's own accounts:
 
 1. **Guardrail.** Labels the question `safe`, `violation` or `out_of_scope`.
 2. **Escalation review.** A second model reviews the label and rates its confidence. A low rating flags the request for human review.
-3. **Routing.** Violations get a refusal and a referral to a licensed advisor. Out-of-scope questions get a redirect.
-4. **Retrieval.** The question is embedded and scored against 173 pre-normalized chunks of the CRA guide with one matrix multiply.
-5. **Relevance threshold.** Below 0.55, it says it couldn't find the answer instead of calling the model.
-6. **Grounded generation.** It answers only from the retrieved context, with an exact quote for every citation.
-7. **Citation verification.** Each quote is checked against the cited page in code.
-8. **Answer grading.** A separate model judges whether the answer is fully supported by the context.
-9. **Review decision.** `needs_review` is set if any check fails or comes back low.
+3. **Refusal.** Violations get a refusal and a referral to a licensed advisor. Out-of-scope questions get a redirect.
+4. **Routing.** A router decides whether the question needs the member's own records. If the router fails, it falls back to fetching data only when a member is selected, so every failure still ends in a safe answer.
+5. **Member data.** For personal questions, code calls the room calculator and account lookup with the `member_id` from the request. A negative room is labelled as an over-contribution, with a warning written in code.
+6. **Retrieval.** The question is embedded and scored against 173 pre-normalized chunks of the CRA guide with one matrix multiply. For an over-contributed member, the search also covers the excess-amount rules.
+7. **Relevance threshold.** Below 0.55, and with no member data to answer from, it says it couldn't find the answer instead of calling the model.
+8. **Grounded generation.** It answers from the member data and the retrieved context only, with an exact quote for every CRA citation. Member figures are stated exactly as given, never recalculated.
+9. **Citation verification.** Each quote is checked against the cited page in code.
+10. **Answer grading.** A separate model judges whether every claim is supported, including whether member figures match the member data exactly.
+11. **Review decision.** `needs_review` is set if any check fails or comes back low, if a required warning is missing, or if any number in the answer has no source. A malformed grade also counts as a failure.
 
-**2. The agent** (`app/agent.py` + `app/mcp_server.py`) handles questions about a member's own accounts, for example: *"Member 1 may have over-contributed. Calculate their 2025 room and explain what happens with an excess TFSA amount."* The agent discovers the MCP tools at runtime, chooses which to call, and combines the member's data with CRA guidance in one answer. Every call passes through the governance layer.
+**2. The MCP tools** (`app/mcp_server.py`) expose the same capabilities to any MCP client. A demo agent (`examples/mcp_agent_demo.py`) discovers the tools at runtime and calls them. It's a demo, not the production path: there, the model passes the member ID to the tools itself, which is exactly what the state graph is built to prevent.
 
 | MCP tool | What it does |
 |---|---|
 | `mcp_list_members` | Lists members with PII masked (admin scope) |
 | `mcp_get_member_accounts` | Returns a member's accounts with account IDs masked |
 | `mcp_calculate_tfsa_room` | Deterministic contribution-room calculation from limits and transactions |
-| `mcp_search_cra_knowledge` | Semantic search over the CRA guide in pgvector, filtered by the same 0.55 relevance threshold as the Q&A pipeline |
+| `mcp_search_cra_knowledge` | Semantic search over the CRA guide in pgvector, filtered by the same 0.55 relevance threshold as the state graph |
 
 ## Governance
 
@@ -97,15 +104,18 @@ Regulated finance needs more than a good answer. It needs to show what the syste
 
 | Control | How it works | Where |
 |---|---|---|
-| PII masking | Recursively masks sensitive keys (SIN, email, phone, address, birth year), regex-redacts SIN and email patterns in free text, and truncates account IDs to their last four digits, all before data reaches the LLM | `app/governance.py` |
-| Row-level security context | Each tool call binds `app.current_member_id` to the transaction with `set_config`. Postgres RLS policies that enforce it are on the roadmap. | `app/governance.py` |
-| Audit trail | Every tool call, successful or failed, writes session ID, actor, tool name, masked input, output summary and status to `agent_audit_log` | `app/governance.py`, `app/mcp_server.py` |
+| Member identity | The member comes from the request and is passed to the tools by code. The model never chooses whose data is read | `app/graph.py` |
 | Advice guardrail | Personal investment advice is refused and referred to a licensed advisor | `app/guardrail.py` |
-| Human review flag | Low confidence, failed quote checks or low grades set `needs_review` | `app/pipeline.py` |
+| Number check | Every number in an answer must appear in the member data, the CRA excerpts or the question, or the answer goes to review | `app/graph.py` |
+| Required warnings | Over-contribution warnings are written in code, required in the answer, and checked before it goes out | `app/graph.py` |
+| Human review flag | Low confidence, failed quote checks, low or malformed grades, missing warnings or unsourced numbers set `needs_review` | `app/graph.py` |
+| PII masking | Recursively masks sensitive keys (SIN, email, phone, address, birth year), regex-redacts SIN and email patterns in free text, and truncates account IDs to their last four digits, all before data reaches the LLM | `app/governance.py` |
+| Row-level security context | Each MCP tool call binds `app.current_member_id` to the transaction with `set_config`. Postgres RLS policies that enforce it are on the roadmap. | `app/governance.py` |
+| Audit trail | Every MCP tool call, successful or failed, writes session ID, actor, tool name, masked input, output summary and status to `agent_audit_log` | `app/governance.py`, `app/mcp_server.py` |
 
 ## Data model
 
-The agent's operational store is Postgres on Neon, with the pgvector extension. The rules tables carry a `source` and `source_page` column, so every number the agent uses traces back to a CRA document.
+The operational store is Postgres on Neon, with the pgvector extension. The rules tables carry a `source` and `source_page` column, so every number the system uses traces back to a CRA document.
 
 | Table | Holds |
 |---|---|
@@ -115,7 +125,7 @@ The agent's operational store is Postgres on Neon, with the pgvector extension. 
 | `members` | Members with birth year, province and residency year |
 | `accounts` | Member accounts linked to products |
 | `transactions` | Contributions and withdrawals |
-| `agent_audit_log` | Append-only record of every agent tool call |
+| `agent_audit_log` | Append-only record of every MCP tool call |
 | `cra_knowledge_base.documents` | 173 chunks of the CRA guide with 3,072-dimension embeddings |
 | `dim_tfsa_limits`, `fct_boc_policy_rates` | Gold tables synced from the Databricks lakehouse |
 
@@ -127,8 +137,8 @@ The structured data comes from a medallion pipeline in a companion repo, [canadi
 |---|---|
 | **Bronze** | Raw CRA limits and Bank of Canada policy rates, plus a reproducible synthetic core-banking dataset: 500 members and 100,000 transactions, dated only within each member's eligibility window |
 | **Silver** | Cleaned and typed data, and a member dimension with **SCD Type 2** history built with a single idempotent Delta `MERGE` |
-| **Gold** | Curated tables the agent reads: `dim_tfsa_limits` and `fct_boc_policy_rates` |
-| **Serving** | Gold tables sync to Postgres with types taken from the Spark schema, loaded into a staging table and swapped in one transaction, so re-runs never duplicate rows and the agent never reads a half-loaded table |
+| **Gold** | Curated tables: `dim_tfsa_limits` and `fct_boc_policy_rates` |
+| **Serving** | Gold tables sync to Postgres with types taken from the Spark schema, loaded into a staging table and swapped in one transaction, so re-runs never duplicate rows and nothing ever reads a half-loaded table |
 
 Every notebook ends with validation checks that fail the run if the data breaks a rule downstream layers depend on. Synthetic members use IDs from 1000 up, so they never touch the six planted test members.
 
@@ -148,46 +158,59 @@ Contribution room is the trickiest rule in the domain, so it's calculated determ
 ## CI/CD and infrastructure
 
 ```
-push / PR ──▶ test job: pytest (PII masking + TFSA room cases against a seeded database)
-                 │ on push to main only
+push / PR ──┬─▶ unit tests: pytest on a throwaway Neon branch (created and deleted per run)
+            └─▶ quality gate: guardrail, answer, router and member evals
+                on their own throwaway Neon branch; fails below the thresholds
+                 │ both pass, on push to main only
                  ▼
-          deploy job: docker build → push to ECR (tagged by commit SHA)
+          deploy job: OIDC → docker build → push to ECR (tagged by commit SHA)
                       → terraform apply → ECS Fargate service
 ```
 
-Terraform (`infra/`) provisions the VPC, public subnet, internet gateway, security group (port 8000), IAM execution role, CloudWatch log group, ECS cluster, task definition and service. Terraform state is stored remotely, and secrets come from SSM Parameter Store at runtime, never from the image or the repository.
+Every CI run gets its own copy-on-write branch of the database, so tests never touch production data and CI holds no production database credentials. Its only long-lived secrets are a Neon API key for creating throwaway branches and spend-capped LLM keys for the quality gate.
+
+Terraform (`infra/`) provisions the VPC, public subnet, internet gateway, security group (port 8000), IAM execution role, CloudWatch log group, ECS cluster, task definition and service. Terraform state is stored remotely, and secrets come from SSM Parameter Store at runtime, never from the image or the repository. The service scales to zero by default and is switched on for demos.
 
 CI authenticates to AWS with GitHub OIDC, not stored access keys. Each run exchanges a short-lived GitHub token for temporary credentials, and the `github-deploy` role's trust policy only accepts tokens from this repository's `main` branch, pinned by GitHub's immutable owner and repository IDs. The OIDC provider, the `github-deploy` role and the Terraform state bucket are bootstrapped manually; everything else is managed by Terraform.
 
 ## Evaluation
 
-The Q&A pipeline was evaluated on a hand-built set of 15 cases: 7 safe questions (4 with a required fact), 4 violations and 4 out-of-scope questions, including 2 deliberately tricky ones.
+The evals run in CI on every push, and a failing gate blocks the deploy.
 
-| Metric | Result |
-|---|---|
-| Guardrail accuracy | 15/15 |
-| Answers containing the required fact | 4/4 |
-| Citations verified against source text | 7/7 |
-| Answers graded "high" support | 6/7 |
-| Flagged for human review | 0/15 |
+| Eval | Cases | Result | Gate |
+|---|---|---|---|
+| Guardrail accuracy | 15 (7 safe, 4 violations, 4 out of scope) | 15/15 | ≥ 14 |
+| Answers containing the required fact | 4 | 4/4 | all |
+| Router: does the question need member data? | 10 (including 3 "my TFSA" rule questions as traps) | 10/10 | ≥ 9 |
+| Member answers with the exact figure | 7 (six planted members + one with no member selected) | 7/7 | all |
+| Citations verified against source text | 7 | 7/7 | |
+| Answers graded "high" support | 7 | 6/7 to 7/7 | |
 
-The tricky cases test intent rather than keywords. "Can I hold crypto ETFs in a TFSA?" asks what the rules allow, so it's safe. "Should I move my RRSP savings into my TFSA?" asks what to do with your own money, so it's a violation. The guardrail got both right.
+The tricky cases test intent rather than keywords. "Can I hold crypto ETFs in a TFSA?" asks what the rules allow, so it's safe. "Should I move my RRSP savings into my TFSA?" asks what to do with your own money, so it's a violation. In the router set, "Can I hold crypto ETFs in my TFSA?" says "my" but is answered by the rules, not by account records.
+
+The member evals check what the member actually sees: the exact figure from the database, and for over-contributed members, that the answer says so. A correct number alone isn't enough.
 
 Caveats, stated plainly:
 
-- 15/15 on 15 cases shows the system works on these cases, not that it's flawless.
-- LLM outputs aren't fully deterministic, so results vary slightly between runs.
-- The LLM evals run manually (`python -m evals.run_evals`). CI runs the deterministic tests only, to keep pipelines fast and free of API cost.
+- Perfect scores on small hand-built sets show the system works on these cases, not that it's flawless.
+- LLM outputs aren't fully deterministic, so results vary slightly between runs. That's why the guardrail gate is 14/15, not 15/15: it allows one borderline case without letting real regressions through.
+- The grader occasionally rates the estate question ("What happens to my TFSA when I die?") low, because answers can drop a qualifier the guide attaches to the rule. Sending that answer to a human is the intended outcome.
 
 ## Design decisions
 
-**The agent never does math.** LLMs are unreliable at arithmetic and at remembering yearly limits. Room calculations live in tested Python and SQL, and the agent only decides *which* tool to call.
+**Code decides, the model writes.** The model never chooses whose data it reads, never calculates a figure and never decides whether a warning is needed. Code does all three. The model's job is to explain.
 
-**Tools over MCP, not hardcoded functions.** The agent discovers tools at runtime from an MCP server, so the same tools can serve any MCP client, and governance is enforced at the server where no client can skip it.
+**A state graph, not a free agent, for production.** A ReAct agent chooses its own tools and arguments, including the member ID. In finance that's not acceptable, so production runs a fixed LangGraph state graph where every path is governed. The free agent remains as an MCP demo.
 
-**Governance at the tool boundary.** Masking, RLS context and audit logging wrap every tool. They are not left to the prompt, because a prompt can be ignored and a function call can't.
+**Fail closed.** When a check can't tell whether something is safe (a failed router call, a malformed grade, a missing warning), the answer goes to a human instead of out to the member.
 
-**Two retrieval paths, one threshold.** The Q&A pipeline uses hand-written NumPy search (built to understand retrieval from first principles). The agent's tool uses pgvector's cosine distance operator. Both apply the same calibrated 0.55 cutoff, so the agent and the pipeline agree on what counts as relevant.
+**The model never does math.** LLMs are unreliable at arithmetic and at remembering yearly limits. Room calculations live in tested Python and SQL.
+
+**Tools over MCP for external clients.** The same tools are available to any MCP client, and governance is enforced at the server, where no client can skip it.
+
+**Governance at the tool boundary.** Masking, RLS context and audit logging wrap every MCP tool. They are not left to the prompt, because a prompt can be ignored and a function call can't.
+
+**Two retrieval paths, one threshold.** The state graph uses hand-written NumPy search (built to understand retrieval from first principles). The MCP search tool uses pgvector's cosine distance operator. Both apply the same calibrated 0.55 cutoff.
 
 **No vector index, on purpose.** With 173 chunks, exact search is instant and perfectly accurate. pgvector's approximate indexes also cap plain vectors at 2,000 dimensions, so adding one would mean re-embedding at lower dimensions for no real gain at this size.
 
@@ -203,13 +226,25 @@ Caveats, stated plainly:
 
 **Quote-backed citations.** Asking the model to "cite only relevant pages" didn't work. Requiring an exact quote per citation fixed over-citing and made citations checkable in code.
 
-**Two independent answer checks.** Quote verification is cheap and certain but only checks quotes. The LLM grader catches unsupported claims without a citation. Either failing triggers review.
+**Independent answer checks.** Quote verification is cheap and certain but only checks quotes. The LLM grader catches unsupported claims without a citation. The number check catches any figure without a source. Any one failing triggers review.
+
+**Rules and data kept apart in prompts.** System prompts hold only rules. Member data and CRA excerpts go in the user message, under labels the rules refer to, and are treated as data, not instructions.
 
 ## What broke and how I fixed it
 
+**A one-line bug silently routed every question past the guardrail.** During the move to a state graph, the classifier node stored the whole classifier output instead of the category inside it. No question matched "violation", so every question went down the answer path, and the answers still looked plausible. The eval gate scored 0/15 and blocked it.
+
+**The answer gate didn't exist, and a broken build would have shipped.** After a routing bug sent every rule question to "please select a member", answer accuracy dropped to 0/4, but only the guardrail gate existed, and it passed. A gate only protects what it measures, so every eval now has one.
+
+**The member's data was fetched and then disappeared.** A node returned the member facts, but the field wasn't declared in the graph's state, so LangGraph dropped it without an error. The model correctly said it had no member data, and the grader rated that "high". Streaming the graph step by step showed the update vanishing after one node. Fields are now declared in the state before any node returns them.
+
+**The correct number still failed the customer.** For an over-contributed member, the answer said "Your TFSA contribution room is −$2,000.00": exactly right, and useless to someone who doesn't know they're paying 1% a month. The member evals caught it. Code now labels the over-contribution and writes the warning, and a check confirms it appears.
+
+**The grader was graded by the wrong prompt.** Moving two prompts out of their functions left two module-level variables with the same name, so the grader received the answer prompt and replied with an answer. Each prompt now has its own name.
+
 **The escalation advisor answered the wrong question.** Its reasoning kept mentioning a lost debit card that wasn't in the question. The real question was never appended to the message list, so the model answered the last few-shot example. The real question is now always the final message.
 
-**API calls hung indefinitely.** A reasoning model with no timeout left requests waiting forever. A 60-second timeout turned silent hangs into readable errors.
+**API calls hung indefinitely.** A reasoning model with no timeout left requests waiting forever. A 60-second timeout with two retries turned silent hangs into readable errors.
 
 **Embedding cost 173 times more than it should have.** I called the batch embedding function inside a loop, so every pass re-embedded all 173 chunks. The fix was one batch call, then `zip` to pair each chunk with its vector.
 
@@ -217,17 +252,13 @@ Caveats, stated plainly:
 
 **The grader saw the error but rated it "high".** When I changed an answer from $7,000 to $10,000, the grader named the contradiction but still rated it "high". It read "confidence" as confidence in its own judgment. Defining each level exactly fixed it.
 
-**The UI showed an error on every successful answer.** The error branch was an `else` attached to a `try`, which Python runs when *no* exception occurs. I rewrote the UI as a flat sequence of guards.
+**OIDC rejected my own repository.** The trust policy matched the repository by name, but GitHub's token identifies it by name and immutable numeric IDs. Decoding the token's claims showed the mismatch, and pinning the IDs also protects against repo-jacking.
 
-**The UI and API disagreed on the response shape.** The API wrapped its output in an extra `{"result": ...}` layer. FastAPI's `/docs` page showed the mismatch immediately.
+**The agent failed with "Connection closed".** The MCP server runs as a child process, so its crash was invisible from the agent's traceback. Running the server on its own showed it exiting instantly: an edit had deleted the `mcp.run()` entry point.
 
-**Terraform rejected the config.** Stray backticks left in resource identifiers broke `terraform apply` in CI. I removed them and pinned the Terraform version so local and CI runs match.
+**Every embedding insert would have failed.** The first pgvector table was `VECTOR(1536)`, but `text-embedding-3-large` produces 3,072 dimensions. The loader now asserts every embedding's dimension before inserting.
 
-**The agent failed with "Connection closed".** The MCP server runs as a child process, so its crash was invisible from the agent's traceback. Running the server on its own showed it exiting instantly: an edit had deleted the `mcp.run()` entry point. A working stdio server stays open waiting for input, and that's now my first check whenever an MCP connection drops.
-
-**Every embedding insert would have failed.** The first pgvector table was `VECTOR(1536)`, but `text-embedding-3-large` produces 3,072 dimensions. The loader now asserts every embedding's dimension before inserting, so a mismatch fails fast with a clear message.
-
-**The gold sync quietly duplicated data.** It used `ON CONFLICT DO NOTHING`, but the target tables had no unique constraint, so nothing ever conflicted and every run appended a full copy. It also stored decimals and dates as text, because pandas turns them into generic objects. The sync now reads column types from the Spark schema and swaps a fully loaded staging table in one transaction.
+**The gold sync quietly duplicated data.** It used `ON CONFLICT DO NOTHING`, but the target tables had no unique constraint, so nothing ever conflicted and every run appended a full copy. The sync now reads column types from the Spark schema and swaps a fully loaded staging table in one transaction.
 
 ## Project structure
 
@@ -235,23 +266,24 @@ Caveats, stated plainly:
 app/
   config.py        Settings, API clients, model names, file paths
   llm.py           One JSON-mode LLM call with error handling
-  guardrail.py     Question classifier and escalation reviewer
+  guardrail.py     Question classifier, escalation reviewer, member-data router
   ingest.py        PDF → chunks → embeddings → JSON store
-  rag.py           Retrieval, generation, citation verification, grading
-  pipeline.py      orchestrate(): the guardrailed Q&A pipeline
+  rag.py           Retrieval, answer generation, citation verification, grading, number extraction
+  graph.py         Governed LangGraph state graph: the production path behind orchestrate()
   api.py           FastAPI: POST /ask, GET /members, GET /health
   db.py            Postgres connection and schema
   tools.py         TFSA room calculator, member and account lookups
   governance.py    PII masking, RLS context, audit logging
   mcp_server.py    MCP server exposing governed tools
-  agent.py         LangGraph ReAct agent using the MCP tools
-ui/app.py          Streamlit front end
+examples/
+  mcp_agent_demo.py  Demo: an agent using the MCP tools (not the production path)
+ui/app.py          Streamlit front end with member picker
 script/seed.py     Seeds limits, products and the six planted test members
 script/load_pgvector.py  Loads the embedded CRA chunks into pgvector
-tests/             PII masking and TFSA room tests (run in CI)
-evals/             15-case eval set, runner, threshold calibration
+tests/             PII masking and TFSA room tests (CI, on a throwaway Neon branch)
+evals/             Guardrail, answer, router and member evals with CI quality gates
 infra/             Terraform for AWS ECS Fargate
-.github/workflows/ CI/CD pipeline
+.github/workflows/ CI/CD: unit tests, eval gate, OIDC deploy
 notebooks/         The original Colab prototype
 ```
 
@@ -259,15 +291,15 @@ notebooks/         The original Colab prototype
 
 | Layer | Tools |
 |---|---|
-| LLMs | DeepSeek (pipeline: classification, generation, grading); GPT-4o (agent) |
+| LLMs | DeepSeek (classification, routing, generation, grading); GPT-4o (MCP demo agent) |
 | Embeddings | OpenAI `text-embedding-3-large` |
-| Agent | LangGraph, Model Context Protocol (FastMCP), `langchain-mcp-adapters` |
-| Retrieval | pgvector (agent), NumPy vector search (hand-written, Q&A pipeline), pypdf, LangChain text splitter |
+| Orchestration | LangGraph (state graph), Model Context Protocol (FastMCP), `langchain-mcp-adapters` |
+| Retrieval | NumPy vector search (hand-written, state graph), pgvector (MCP tool), pypdf, LangChain text splitter |
 | Data | PostgreSQL on Neon (psycopg), Databricks (PySpark, Delta Lake, Unity Catalog) |
 | API and UI | FastAPI, Pydantic, Uvicorn, Streamlit |
-| Testing | pytest, custom eval harness |
+| Testing | pytest, custom eval harness with CI gates |
 | Infrastructure | Docker, Terraform, AWS (ECR, ECS Fargate, VPC, IAM, SSM Parameter Store, CloudWatch) |
-| CI/CD | GitHub Actions |
+| CI/CD | GitHub Actions, GitHub OIDC, Neon branching |
 
 ## Running it locally
 
@@ -293,43 +325,48 @@ python -m app.ingest              # only if data/tfsa_store.json is missing
 python -m script.load_pgvector
 ```
 
-**4. Run the Q&A pipeline**
+**4. Run the API and UI**
 
 ```bash
 uvicorn app.api:app --reload      # API on :8000, docs at /docs
 streamlit run ui/app.py           # UI on :8501
 ```
 
-**5. Run the agent**
+Pick a member in the UI and ask "How much TFSA room do I have?", or pick "No member" and ask about the rules.
+
+**5. Run the MCP demo agent** (optional)
 
 ```bash
-python -m app.agent
+python -m examples.mcp_agent_demo
 ```
 
 **6. Test and evaluate**
 
 ```bash
-pytest tests/                     # deterministic tests (what CI runs)
-python -m evals.run_evals         # LLM evals, about 45 calls
+pytest tests/                     # deterministic tests
+python -m evals.run_evals         # LLM evals and gates (needs the database for member evals)
 ```
 
 ## Limitations
 
 - The room calculator still reads the seeded `annual_limits` table. The gold `dim_tfsa_limits` table reaches Postgres, but the tool doesn't read it yet.
-- The Q&A pipeline still retrieves from a JSON store, while the agent uses pgvector.
+- The state graph still retrieves from a JSON store, while the MCP search tool uses pgvector.
+- Retrieval is sensitive to phrasing: "Can I hold crypto ETFs?" without "in a TFSA" falls below the relevance threshold.
 - `needs_review` raises a flag, but there's no review queue yet.
-- The eval set is small and hand-written.
+- Postgres row-level security policies aren't enforced yet; member scoping relies on the application.
+- In the MCP demo agent, the model passes the member ID itself, which is why it isn't the production path.
+- The eval sets are small and hand-written.
 - Member data is synthetic. No real personal or financial data is used.
 
 ## Roadmap
 
+- Distributed tracing with OpenTelemetry, with the trace ID recorded in each audit record
+- Query rewriting when retrieval is weak, and hybrid keyword + vector search
+- Trajectory evals that check the path through the graph, not just the final answer
+- Postgres row-level security policies with a non-owner database role
+- Human approval in the state graph for actions on a member's money, with checkpointing
 - Point the room calculator at the gold `dim_tfsa_limits` table, so the lakehouse is the single source of truth
-- Move the Q&A pipeline's retrieval onto pgvector too
-- An agent tool that uses `fct_boc_policy_rates`, for questions about interest rates
-- Langfuse tracing for every request and tool call, with cost per request
-- Human-in-the-loop approval in the LangGraph agent
-- A larger eval set, plus agent evals in CI
-- A load balancer and stable public URL
+- A load balancer, HTTPS and a stable public URL
 
 ---
 
