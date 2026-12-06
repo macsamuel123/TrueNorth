@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 from fastapi import FastAPI
-from app.pipeline import orchestrate
+from app.graph import orchestrate
 from app.tools import list_members
 from app.db import get_connection
 

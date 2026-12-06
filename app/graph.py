@@ -6,7 +6,6 @@ from app.config import STORE_PATH
 from app.ingest import load_store, build_matrix
 from app.guardrail import check_financial_advice, escalation_advisor, route_message
 from app.rag import retrieve, generate_answer, verify_citations, grade_answer,numbers_in
-from app.pipeline import make_result
 from app.db import get_connection 
 from app.tools import calculate_tfsa_room, get_member_accounts
 from langgraph.graph import StateGraph, START, END
@@ -77,28 +76,29 @@ def verify_node(state: TrueNorthState) -> dict:
 def grade_node(state: TrueNorthState)-> dict:
     grade=grade_answer(state["question"],state["chunks"],state["answer"],state.get("member_facts"))
     return {"grade": grade}
+def decide_node(state: TrueNorthState) -> dict:
+    grade = state.get("grade")
+    final_answer = state["answer"]["answer"]
 
-def decide_node(state: TrueNorthState)-> dict:
-   grade = state.get("grade")
-   final_answer=state["answer"]["answer"]
-   needs_review = (state["review_low"]or
-                   grade is None
-                   or not state["verification"]["verified"]
-                   or grade["confidence"]=="low")
-   facts = state.get("member_facts") or {}
-   notice = facts.get("required_notice")
-   allowed = (numbers_in(state["question"])
-           | numbers_in(json.dumps(state.get("member_facts") or {}, default=str))
-           | numbers_in(" ".join(c["text"] for c in state.get("chunks", []))))
+    needs_review = (state["review_low"]
+                    or grade is None
+                    or not state["verification"]["verified"]
+                    or grade.get("confidence") not in ("high", "medium"))
 
-   if numbers_in(final_answer)-allowed:
-       needs_review=True
-
-   if notice and notice not in final_answer:
+    # every number in the answer needs a source
+    facts = state.get("member_facts") or {}
+    allowed = (numbers_in(state["question"])
+               | numbers_in(json.dumps(facts, default=str))
+               | numbers_in(" ".join(c["text"] for c in state.get("chunks", []))))
+    if numbers_in(final_answer) - allowed:
         needs_review = True
 
+    # a required warning must be in the answer
+    notice = facts.get("required_notice")
+    if notice and notice not in final_answer:
+        needs_review = True
 
-   return {"final_answer": final_answer, "needs_review":needs_review}
+    return {"final_answer": final_answer, "needs_review": needs_review}
 
 def error_node(state: TrueNorthState)-> dict:
     final_answer="Something went wrong..."
@@ -186,7 +186,12 @@ builder.add_edge("ask_for_member", END)
 
 graph = builder.compile()
 
-# 7. orchestrate(question, member_id=None)
+def make_result(question, category=None, answer=None, citations=None,
+                verified=None, grade=None, needs_review=False):
+    return {"question": question, "category": category, "answer": answer,
+            "citations": citations or [], "verified": verified,
+            "grade": grade, "needs_review": needs_review}
+
 def orchestrate(question, member_id=None):
     state = graph.invoke({"question": question, "member_id": member_id})
 

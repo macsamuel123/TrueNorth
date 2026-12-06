@@ -3,7 +3,8 @@ import streamlit as st
 
 API_URL="http://localhost:8000"
 
-st.title("TFSA Assistant")
+st.title("TrueNorth")
+st.caption("A governed AI financial agent for Canadian accounts")
 
 try:
     members=requests.get(f"{API_URL}/members").json()
@@ -51,6 +52,9 @@ if st.button("Ask"):
         st.info(f"Category: {category}")
     
     st.write(data["answer"])
+
+    if data["verified"]:
+        st.caption(f"✓ Citations verified against source · Answer support: {data['grade']['confidence']}")
 
     if len(data["citations"])>0:
         st.subheader("Sources")

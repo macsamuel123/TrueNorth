@@ -111,6 +111,8 @@ if __name__ == "__main__":
         sys.exit(1)
 
     member_correct = run_member_eval(member_eval_set)
+
+  
     if member_correct < MEMBER_MIN:
         print(f"GATE FAILED: members {member_correct}/{len(member_eval_set)} < {MEMBER_MIN}")
         sys.exit(1)

@@ -6,6 +6,7 @@ from app.rag import retrieve, generate_answer, verify_citations, grade_answer
 #Formats the output from the LLM into a JSON format
 def make_result(question, category=None, answer=None, citations=None,
                 verified=None, grade=None, needs_review=False):
+    
     return {"question": question, "category": category, "answer": answer,
             "citations": citations or [], "verified": verified,
             "grade": grade, "needs_review": needs_review}

@@ -59,6 +59,12 @@ def generate_answer(question, results, member_facts=None):
     -If MEMBER DATA has status 'over-contributed', say clearly that the member has over-contributed 
       by the excess amount, and explain the consequence using the CRA context.
     -If MEMBER DATA contains required_notice, include it word for word at the start of your answer."
+    -If MEMBER DATA contains required_notice, start the answer with it word for word. Do not restate 
+    the notice or the room in other words. After it, add at most 
+    one sentence with new information from the CRA context, 
+    such as how to remove the excess.
+    -When the CRA context limits a rule to certain cases (e.g. a type of account or contract), keep that limit in your answer.
+
 
     Respond only in JSON: {OUTPUT_JSON}"""
     messages = [

@@ -1,14 +1,26 @@
+"""
+    Demo: a LangGraph agent that discovers TrueNorth's tools over MCP.
+
+    This is NOT the production path. Production questions go through the
+    governed state graph in app/graph.py, where member_id comes from the
+    request and code, not the model, decides which tools run.
+
+    Known limitation: here the model passes member_id to the tools itself,
+    so prompt injection could make it read another member's data. That is
+    exactly why production does not use a free agent.
+    """
 import os
 import asyncio
 import uuid
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
-from langgraph.prebuilt import create_react_agent
+from langchain.agents import create_agent
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 load_dotenv()
 
 async def run_agent():
+   
     model = ChatOpenAI(model="gpt-4o", temperature=0)
     session_id = f"sess-{uuid.uuid4().hex[:8]}"
 
@@ -28,11 +40,12 @@ async def run_agent():
     print(f"Session ID: {session_id}")
     print(f"Discovered MCP tools: {[t.name for t in tools]}")
 
-    agent_executor = create_react_agent(model, tools)
+    agent_executor = create_agent(model, tools)
 
     query = (
-        f"Using session_id '{session_id}', check member ID 1's accounts "
-        "and calculate their TFSA contribution room for 2025."
+        f"Using session_id '{session_id}', member 1 may have over-contributed to their TFSA. "
+        "Calculate their 2025 room, and use the CRA guidance to explain what happens "
+        "when someone has an excess TFSA amount."
     )
     print(f"\nRunning Query: {query}\n" + "-" * 50)
 

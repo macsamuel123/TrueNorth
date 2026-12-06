@@ -14,3 +14,4 @@ python-dotenv
 langgraph
 langchain-openai
 langchain-mcp-adapters
+langchain>=1.0

@@ -14,7 +14,7 @@ openai_api_key=os.getenv('OPENAI_API_KEY')
 if not openai_api_key:
     raise RuntimeError("OPENAI_API_KEY is not set")
 
-client= OpenAI(api_key=deepseek_api_key, base_url="https://api.deepseek.com",timeout=60)
+client= OpenAI(api_key=deepseek_api_key, base_url="https://api.deepseek.com",timeout=60, max_retries=2)
 
 embedding = OpenAIEmbeddings(
         model="text-embedding-3-large",
