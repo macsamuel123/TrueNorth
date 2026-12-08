@@ -1,10 +1,16 @@
+from app.tracing import setup_tracing
+setup_tracing("truenorth-api")
+
 from pydantic import BaseModel
 from fastapi import FastAPI
 from app.graph import orchestrate
 from app.tools import list_members
 from app.db import get_connection
+from app.tracing import setup_tracing
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
 app =FastAPI(title="TFSA Assistant")
+FastAPIInstrumentor.instrument_app(app)
 
 class AskRequest(BaseModel):
     question :str

@@ -1,7 +1,7 @@
 # 1. Imports
 import json
+from turtle import tracer
 from typing import TypedDict, Optional
-from langgraph.graph import StateGraph, START, END
 from app.config import STORE_PATH
 from app.ingest import load_store, build_matrix
 from app.guardrail import check_financial_advice, escalation_advisor, route_message
@@ -9,13 +9,14 @@ from app.rag import retrieve, generate_answer, verify_citations, grade_answer,nu
 from app.db import get_connection 
 from app.tools import calculate_tfsa_room, get_member_accounts
 from langgraph.graph import StateGraph, START, END
+from app.tracing import traced,tracer
+from opentelemetry import trace
+
+
 
 # 2. Load the CRA chunks once, when the file is imported
 saved_chunks = load_store(STORE_PATH)
 matrix = build_matrix(saved_chunks)
-
-# 3. The state
-from typing import TypedDict, Optional
 
 class TrueNorthState(TypedDict, total=False):
     question: str
@@ -40,22 +41,32 @@ def retrieve_node(state: TrueNorthState) -> dict:
 
     chunks = retrieve(query, saved_chunks, matrix)
     slim = [{k: v for k, v in c.items() if k != "embedding"} for c in chunks]
+
+    span = trace.get_current_span()
+    span.set_attribute("truenorth.top_score", float(slim[0]["score"]) if slim else 0.0)
+    span.set_attribute("truenorth.chunks", len(slim))
     return {"chunks": slim}
 
-# 4. Node functions (classify_node, refuse_node, retrieve_node, ...)
 def classify_node(state: TrueNorthState) -> dict:
     classification=check_financial_advice(state["question"])
     if classification is None:
         return  {"category": None}
     review=escalation_advisor(state["question"],classification)
     review_low= review is None or review["confidence"]=="low"
+    
+    trace.get_current_span().set_attribute("truenorth.category", classification["category"])
+    trace.get_current_span().set_attribute("truenorth.review_low", review_low)
     return {"category": classification["category"], "review_low": review_low} 
 
 def route_node(state: TrueNorthState) -> dict:
     result = route_message(state["question"])
     if result is None:
-        return {"needs_member_data": state.get("member_id") is not None}
-    return {"needs_member_data": result.get("needs_member_data", True)}
+        needs_member_data = state.get("member_id") is not None
+    else:
+        needs_member_data = result.get("needs_member_data", True)
+
+    trace.get_current_span().set_attribute("truenorth.needs_member_data", needs_member_data)
+    return {"needs_member_data": needs_member_data}
 
 def refuse_node(state: TrueNorthState) -> dict:
     if state["category"] == "violation":
@@ -75,7 +86,10 @@ def verify_node(state: TrueNorthState) -> dict:
 
 def grade_node(state: TrueNorthState)-> dict:
     grade=grade_answer(state["question"],state["chunks"],state["answer"],state.get("member_facts"))
+    trace.get_current_span().set_attribute(
+    "truenorth.grade", grade.get("confidence", "unknown") if grade else "none")
     return {"grade": grade}
+
 def decide_node(state: TrueNorthState) -> dict:
     grade = state.get("grade")
     final_answer = state["answer"]["answer"]
@@ -97,6 +111,7 @@ def decide_node(state: TrueNorthState) -> dict:
     notice = facts.get("required_notice")
     if notice and notice not in final_answer:
         needs_review = True
+    trace.get_current_span().set_attribute("truenorth.needs_review", needs_review)
 
     return {"final_answer": final_answer, "needs_review": needs_review}
 
@@ -147,17 +162,18 @@ def after_route(state)-> str:
     
 # 6. Build and compile the graph
 builder = StateGraph(TrueNorthState)
-builder.add_node("classify", classify_node)
-builder.add_node("refuse", refuse_node)
-builder.add_node("retrieve", retrieve_node)
-builder.add_node("generate", generate_node)
-builder.add_node("verify", verify_node)
-builder.add_node("grade", grade_node)
-builder.add_node("decide",decide_node)
-builder.add_node("error", error_node)
-builder.add_node("route", route_node)
-builder.add_node("ask_for_member", ask_for_member_node)  
-builder.add_node("member_tools", member_tools_node) 
+builder.add_node("classify", traced("classify")(classify_node))
+builder.add_node("route", traced("route")(route_node))
+builder.add_node("retrieve", traced("retrieve")(retrieve_node))
+builder.add_node("generate", traced("generate")(generate_node))
+builder.add_node("verify", traced("verify")(verify_node))
+builder.add_node("grade", traced("grade")(grade_node))
+builder.add_node("decide", traced("decide")(decide_node))
+builder.add_node("error", traced("error")(error_node))
+builder.add_node("ask_for_member", traced("ask_for_member")(ask_for_member_node))
+builder.add_node("refuse", traced("refuse")(refuse_node))
+builder.add_node("member_tools", traced("member_tools")(member_tools_node))
+
 
 builder.add_edge(START, "classify")
 builder.add_conditional_edges("classify", after_classify,
@@ -193,7 +209,10 @@ def make_result(question, category=None, answer=None, citations=None,
             "grade": grade, "needs_review": needs_review}
 
 def orchestrate(question, member_id=None):
-    state = graph.invoke({"question": question, "member_id": member_id})
+    with tracer.start_as_current_span("truenorth.ask") as span:
+        span.set_attribute("truenorth.has_member", member_id is not None)
+        state = graph.invoke({"question": question, "member_id": member_id})
+    
 
     answer = state.get("answer")              
     verification = state.get("verification")
