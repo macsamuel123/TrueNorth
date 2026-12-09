@@ -122,6 +122,58 @@ Regulated finance needs more than a good answer. It needs to show what the syste
 | Decision audit | Every `/ask` answer writes a masked record with category, route, check results, review reasons, model, latency and trace ID to `ask_audit_log` | `app/graph.py`, `app/governance.py` |
 | Tracing | OpenTelemetry spans for the request and every graph node, exported to Jaeger. Spans carry decisions and scores, never question or answer text | `app/tracing.py` |
 
+## Observability
+
+Every `/ask` request leaves two linked records: an OpenTelemetry trace that shows how the answer was produced, step by step and with timings, and an audit row in Postgres that shows what was decided. The trace ID joins them, so a reviewer can go from a flagged answer to the exact run that produced it in one click.
+
+<img width="600" alt="TrueNorth UI: Priya's over-contribution answer with a verified citation and a trace link" src="https://github.com/user-attachments/assets/85a678b9-0d1f-4088-ace7-414488f3b454" />
+
+<img width="900" alt="Jaeger waterfall for the same request: one span per graph node with durations" src="https://github.com/user-attachments/assets/558b3e02-1fe1-4bd1-8a25-7f6b7c234f7f" />
+
+
+*One answer in the UI, and the trace its link opens: every node in the graph, in order, with its duration.*
+
+### What's traced
+
+The FastAPI request span is the root. Under it, `truenorth.ask` wraps one run of the graph, and every node gets its own span (`node.classify`, `node.route`, `node.member_tools`, `node.retrieve`, `node.generate`, `node.verify`, `node.grade`, `node.decide`). Spans carry the decisions and scores that explain the answer:
+
+| Span | Attributes |
+|---|---|
+| `truenorth.ask` | `truenorth.has_member`, `truenorth.audit_failed` (only when the audit write fails) |
+| `node.classify` | `truenorth.category`, `truenorth.review_low` |
+| `node.route` | `truenorth.needs_member_data` |
+| `node.retrieve` | `truenorth.top_score`, `truenorth.chunks` |
+| `node.grade` | `truenorth.grade` |
+| `node.decide` | `truenorth.review_reasons` |
+
+Spans never contain the question, the answer or member data. A trace backend is a debugging tool with wide access, so content stays in the database, masked, and the trace only says what happened to it.
+
+### The audit record
+
+Each answer writes one row to `ask_audit_log`: the trace ID, member, masked question and answer, category, route, citation result, grade, review decision with its reasons, model and latency. Because reasons are stored as fixed labels, the table answers operational questions directly:
+
+```sql
+-- Review queue: flagged answers, newest first
+SELECT created_at, member_id, review_reasons, trace_id
+FROM ask_audit_log WHERE needs_review ORDER BY created_at DESC;
+
+-- Which check fails most often
+SELECT reason, count(*) FROM ask_audit_log, unnest(review_reasons) AS reason
+GROUP BY reason ORDER BY count(*) DESC;
+
+-- Latency: average and p95
+SELECT avg(latency_ms), percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
+FROM ask_audit_log;
+```
+
+### What tracing found
+
+The first real trace paid for the whole setup. It showed the graph running **twice** per request (a leftover second `graph.invoke`), and one node, `generate`, taking almost a minute because the model was thinking by default on every call. Fixing both cut a request from 78 seconds to 9.4, with every eval still passing. Neither problem was visible in the answers.
+
+### Failure behaviour
+
+Tracing and auditing never block an answer. With no `OTEL_EXPORTER_OTLP_ENDPOINT` set, tracing is off and the trace ID is empty. If the audit write fails, the error is logged and recorded on the `truenorth.ask` span (`truenorth.audit_failed`), and the member still gets the answer.
+
 ## Data model
 
 The operational store is Postgres on Neon, with the pgvector extension. The rules tables carry a `source` and `source_page` column, so every number the system uses traces back to a CRA document.
@@ -385,6 +437,7 @@ python -m evals.run_evals         # LLM evals and gates (needs the database for 
 - The state graph still retrieves from a JSON store, while the MCP search tool uses pgvector.
 - Retrieval is sensitive to phrasing: "Can I hold crypto ETFs?" without "in a TFSA" falls below the relevance threshold.
 - `needs_review` flags are stored with their reasons in `ask_audit_log`, but there's no reviewer UI yet.
+- The number check confirms every number has a source, not that it came from the right one: a CRA sentence mentioning "$2,000" can vouch for a member's $2,000 excess.
 - Tracing runs locally with Jaeger. The AWS deployment doesn't export traces yet.
 - Postgres row-level security policies aren't enforced yet; member scoping relies on the application.
 - In the MCP demo agent, the model passes the member ID itself, which is why it isn't the production path.
