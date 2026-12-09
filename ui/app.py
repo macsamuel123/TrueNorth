@@ -1,6 +1,9 @@
 import requests
 import streamlit as st
+import os
 
+API_URL = os.getenv("API_URL", "http://localhost:8000")
+JAEGER_UI_URL = os.getenv("JAEGER_UI_URL")   # optional; no link when unset
 API_URL="http://localhost:8000"
 
 st.title("TrueNorth")
@@ -52,13 +55,25 @@ if st.button("Ask"):
         st.info(f"Category: {category}")
     
     st.write(data["answer"])
-
     if data["verified"]:
-        st.caption(f"✓ Citations verified against source · Answer support: {data['grade']['confidence']}")
+        grade = (data.get("grade") or {}).get("confidence", "unknown")
+        st.caption(f"✓ Citations verified against source · Answer support: {grade}")
 
     if len(data["citations"])>0:
         st.subheader("Sources")
         for c in data["citations"]:
             st.write(f"Page {c['page']}: *{c['quote']}*")
+
     if data["needs_review"]:
-        st.warning("Flagged for human review")
+        reasons = data.get("review_reasons") or []
+        if reasons:
+            st.warning("Flagged for human review: " + ", ".join(reasons))
+        else:
+            st.warning("Flagged for human review")
+
+    trace_id = data.get("trace_id")
+    if trace_id:
+        if JAEGER_UI_URL:
+            st.caption(f"Trace: [{trace_id}]({JAEGER_UI_URL}/trace/{trace_id})")
+        else:
+            st.caption(f"Trace ID: {trace_id}")
