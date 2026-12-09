@@ -57,3 +57,31 @@ def log_agent_action(session_id: str, actor_member_id: int | None, tool_name: st
         conn.commit()
     finally:
         conn.close()
+
+def log_ask(conn, record: dict) -> None:
+    """Write one masked audit record for an /ask request. Caller owns the connection."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO ask_audit_log (
+                trace_id, member_id, question_masked, answer_masked,
+                category, needs_member_data, verified, grade,
+                needs_review, review_reasons, model, latency_ms
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                record.get("trace_id"),
+                record.get("member_id"),
+                record["question_masked"],
+                record.get("answer_masked"),
+                record.get("category"),
+                record.get("needs_member_data"),
+                record.get("verified"),
+                record.get("grade"),
+                record["needs_review"],
+                record.get("review_reasons", []),
+                record.get("model"),
+                record.get("latency_ms"),
+            ),
+        )
+    conn.commit()

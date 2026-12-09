@@ -2,7 +2,7 @@ import os
 from openai import OpenAI
 from langchain_openai import OpenAIEmbeddings
 
-MODEL = "deepseek-v4-pro"
+MODEL = "deepseek-v4-flash"
 SCORE_THRESHOLD = 0.55
 PDF_PATH="data/CRA_TFSA-Guide.pdf"
 STORE_PATH="data/tfsa_store.json"

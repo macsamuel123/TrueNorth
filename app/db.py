@@ -73,7 +73,25 @@ def create_tables(connection):
 
             CREATE INDEX IF NOT EXISTS idx_accounts_member ON accounts(member_id);
             CREATE INDEX IF NOT EXISTS idx_transactions_account_date ON transactions(account_id, txn_date);
-            """
+            
+            CREATE TABLE IF NOT EXISTS ask_audit_log (
+                id               BIGSERIAL PRIMARY KEY,
+                created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+                trace_id         TEXT,
+                member_id        INT REFERENCES members(member_id),
+                question_masked  TEXT NOT NULL,
+                answer_masked    TEXT,
+                category         TEXT,
+                needs_member_data BOOLEAN,
+                verified         BOOLEAN,
+                grade            TEXT,
+                needs_review     BOOLEAN NOT NULL,
+                review_reasons   TEXT[] NOT NULL DEFAULT '{}',
+                model            TEXT,
+                latency_ms       INT
+            );
+            CREATE INDEX IF NOT EXISTS idx_ask_audit_review ON ask_audit_log (needs_review, created_at);
+     """
             
             # Execute the entire script at once
             cursor.execute(create_tables_script)

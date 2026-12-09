@@ -1,8 +1,7 @@
 # 1. Imports
 import json
-from turtle import tracer
 from typing import TypedDict, Optional
-from app.config import STORE_PATH
+from app.config import STORE_PATH, MODEL
 from app.ingest import load_store, build_matrix
 from app.guardrail import check_financial_advice, escalation_advisor, route_message
 from app.rag import retrieve, generate_answer, verify_citations, grade_answer,numbers_in
@@ -11,8 +10,12 @@ from app.tools import calculate_tfsa_room, get_member_accounts
 from langgraph.graph import StateGraph, START, END
 from app.tracing import traced,tracer
 from opentelemetry import trace
+import time
+from app.governance import log_ask, mask_pii
+import logging
 
 
+logger = logging.getLogger(__name__)
 
 # 2. Load the CRA chunks once, when the file is imported
 saved_chunks = load_store(STORE_PATH)
@@ -31,6 +34,7 @@ class TrueNorthState(TypedDict, total=False):
     final_answer: Optional[str]
     needs_member_data: bool
     member_facts: Optional[dict]
+    review_reasons: list
 
 def retrieve_node(state: TrueNorthState) -> dict:
     # Search with the question, plus the excess-tax topic when the member is over-contributed
@@ -74,7 +78,9 @@ def refuse_node(state: TrueNorthState) -> dict:
     if state["category"] == "out_of_scope":
         answer="I can only answer questions about TFSAs."   
 
-    return {"final_answer":answer, "needs_review":state["review_low"]}
+    reasons = ["classifier_uncertain"] if state["review_low"] else []
+    return {"final_answer": answer, "needs_review": bool(reasons), "review_reasons": reasons}
+
 
 def generate_node(state: TrueNorthState) -> dict:
     answer = generate_answer(state["question"], state["chunks"], state.get("member_facts"))
@@ -93,31 +99,31 @@ def grade_node(state: TrueNorthState)-> dict:
 def decide_node(state: TrueNorthState) -> dict:
     grade = state.get("grade")
     final_answer = state["answer"]["answer"]
-
-    needs_review = (state["review_low"]
-                    or grade is None
-                    or not state["verification"]["verified"]
-                    or grade.get("confidence") not in ("high", "medium"))
-
-    # every number in the answer needs a source
     facts = state.get("member_facts") or {}
     allowed = (numbers_in(state["question"])
                | numbers_in(json.dumps(facts, default=str))
                | numbers_in(" ".join(c["text"] for c in state.get("chunks", []))))
-    if numbers_in(final_answer) - allowed:
-        needs_review = True
 
-    # a required warning must be in the answer
+    reasons = []
+    if state["review_low"]:
+        reasons.append("classifier_uncertain")
+    if grade is None or grade.get("confidence") not in ("high", "medium"):
+        reasons.append("low_grade")
+    if not state["verification"]["verified"]:
+        reasons.append("citation_failed")
+    if numbers_in(final_answer) - allowed:
+        reasons.append("unsourced_number")
     notice = facts.get("required_notice")
     if notice and notice not in final_answer:
-        needs_review = True
-    trace.get_current_span().set_attribute("truenorth.needs_review", needs_review)
+        reasons.append("missing_notice")
 
-    return {"final_answer": final_answer, "needs_review": needs_review}
+    trace.get_current_span().set_attribute("truenorth.review_reasons", reasons)
+    return {"final_answer": final_answer, "needs_review": bool(reasons),
+            "review_reasons": reasons}
 
 def error_node(state: TrueNorthState)-> dict:
-    final_answer="Something went wrong..."
-    return {"final_answer":final_answer,"needs_review":True}
+    return {"final_answer": "Something went wrong...", "needs_review": True,
+            "review_reasons": ["pipeline_error"]}
 
 def ask_for_member_node(state: TrueNorthState) -> dict:
     final_answer= "This question is about your own account. Please select a member to get a personal answer."
@@ -203,27 +209,62 @@ builder.add_edge("ask_for_member", END)
 graph = builder.compile()
 
 def make_result(question, category=None, answer=None, citations=None,
-                verified=None, grade=None, needs_review=False):
+                verified=None, grade=None, needs_review=False,
+                review_reasons=None, trace_id=None):
     return {"question": question, "category": category, "answer": answer,
             "citations": citations or [], "verified": verified,
-            "grade": grade, "needs_review": needs_review}
+            "grade": grade, "needs_review": needs_review,
+            "review_reasons": review_reasons or [], "trace_id": trace_id}
 
 def orchestrate(question, member_id=None):
     with tracer.start_as_current_span("truenorth.ask") as span:
         span.set_attribute("truenorth.has_member", member_id is not None)
-        state = graph.invoke({"question": question, "member_id": member_id})
-    
 
-    answer = state.get("answer")              
-    verification = state.get("verification")
-    
+        # 1. Time only the graph run
+        start = time.perf_counter()
+        state = graph.invoke({"question": question, "member_id": member_id})
+        latency_ms = int((time.perf_counter() - start) * 1000)
+
+        ctx = span.get_span_context()
+        trace_id = format(ctx.trace_id, "032x") if ctx.is_valid else None
+
+        answer = state.get("answer")
+        verification = state.get("verification")
+        grade = state.get("grade")
+
+        # 2. Build the audit record: masked text, the grade as a string
+        record = {
+            "trace_id": trace_id,
+            "member_id": member_id,
+            "question_masked": mask_pii(question),
+            "answer_masked": mask_pii(state.get("final_answer") or ""),
+            "category": state.get("category"),
+            "needs_member_data": state.get("needs_member_data"),
+            "verified": verification["verified"] if verification else None,
+            "grade": grade.get("confidence") if grade else None,
+            "needs_review": state.get("needs_review", False),
+            "review_reasons": state.get("review_reasons", []),
+            "model": MODEL,
+            "latency_ms": latency_ms,
+        }
+
+        # 3. Write it, failing open: the user still gets the answer, and the failure shows on the trace
+        try:
+            with get_connection() as conn:
+                log_ask(conn, record)
+        except Exception as e:
+            logger.exception("audit write failed")
+            span.record_exception(e)
+            span.set_attribute("truenorth.audit_failed", True)
     return make_result(
         question,
         category=state.get("category"),
         answer=state.get("final_answer"),
         citations=answer["citations"] if answer else None,
         verified=verification["verified"] if verification else None,
-        grade=state.get("grade"),
+        grade=grade,
         needs_review=state.get("needs_review", False),
+        review_reasons=state.get("review_reasons", []),
+        trace_id=trace_id,
     )
 
