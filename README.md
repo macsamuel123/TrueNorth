@@ -2,9 +2,9 @@
 
 **A governed AI financial agent for Canadian accounts.**
 
-TrueNorth answers questions about Canadian registered accounts (TFSA, RRSP, FHSA) and about a member's own accounts. It doesn't guess. Every limit and calculation comes from a database rather than the model's memory, every answer from the CRA guide is backed by an exact quote that's checked in code, and every number shown to a member is checked against its source before it goes out.
+TrueNorth answers questions about Canadian registered accounts (TFSA, RRSP, FHSA) and about a member's own accounts. It doesn't guess. Every limit and calculation comes from a database rather than the model's memory, every answer from the CRA guide is backed by an exact quote that's checked in code, every number shown to a member is checked against its source before it goes out, and every decision is recorded and traceable.
 
-It started as a hand-built guardrailed RAG assistant over the CRA's TFSA guide. It's now a production-style system: a governed LangGraph state graph that answers rule questions and personal account questions, a governed Postgres data layer fed by a Databricks lakehouse, MCP tools for external agents, CI/CD with unit tests and an LLM quality gate on every push, and infrastructure as code deploying to AWS ECS Fargate.
+It started as a hand-built guardrailed RAG assistant over the CRA's TFSA guide. It's now a production-style system: a governed LangGraph state graph that answers rule questions and personal account questions, a governed Postgres data layer fed by a Databricks lakehouse, MCP tools for external agents, an audit record and an OpenTelemetry trace for every answer, CI/CD with unit tests and an LLM quality gate on every push, and infrastructure as code deploying to AWS ECS Fargate.
 
 ![TrueNorth answering a question with a cited source](docs/screenshot.png)
 
@@ -31,6 +31,8 @@ https://github.com/user-attachments/assets/480aa0d3-8f36-4615-89d1-a26f72ce4dac
 - **Calculates from data, not memory.** TFSA contribution room is computed in Python and SQL from annual limits, contributions and withdrawals stored in Postgres.
 - **Never lets a correct number mislead.** When a member has over-contributed, code writes the warning ("You have over-contributed by $2,000. An excess amount is taxed at 1% per month"), the prompt requires it word for word, and code checks it's in the answer.
 - **Checks every number.** Every number in an answer must appear in the member's data, the CRA excerpts or the question itself. Anything else sends the answer to human review.
+- **Records every decision.** Each answer writes a PII-masked audit record: the category, the route, the check results, the review decision with its reasons, the model, the latency and a trace ID that opens the full request trace in Jaeger.
+- **Traces every request.** OpenTelemetry spans cover the request and every node in the graph, so a slow or wrong answer can be followed step by step.
 - **Searches by meaning, not keywords.** Asked "What happens if I put too much money in my TFSA?", it finds the guide's rules on the "excess TFSA amount" (page 18), quotes them exactly and passes citation verification, even though the question never uses those words.
 - **Reads from a lakehouse.** A Databricks medallion pipeline (bronze → silver → gold) builds curated tables of contribution limits and Bank of Canada policy rates, then syncs them into Postgres.
 - **Exposes governed tools over MCP.** An MCP server offers the same tools to any MCP client, with PII masking, a member context for row-level security and an append-only audit log on every call.
@@ -51,12 +53,16 @@ https://github.com/user-attachments/assets/480aa0d3-8f36-4615-89d1-a26f72ce4dac
                     │                   └─ personal + member ──▶ member_tools      │
                     │                                             └──▶ retrieve    │
                     │   retrieve → generate → verify → grade → decide              │
+                    │        │                                                     │
+                    │        ├─▶ audit record (ask_audit_log, PII masked)          │
+                    │        └─▶ OpenTelemetry spans ──OTLP──▶ Jaeger              │
                     └──────────────────────────────────────────────────────────────┘
                                               │ member_tools (code, not the model)
                                               ▼
                                   PostgreSQL + pgvector (Neon)
                members · accounts · transactions · annual_limits
-               penalty_rates · product_catalog · agent_audit_log
+               penalty_rates · product_catalog
+               agent_audit_log · ask_audit_log
                cra_knowledge_base.documents (173 embedded chunks)
                dim_tfsa_limits · fct_boc_policy_rates   ◀── synced from gold
                                               ▲
@@ -87,7 +93,8 @@ https://github.com/user-attachments/assets/480aa0d3-8f36-4615-89d1-a26f72ce4dac
 8. **Grounded generation.** It answers from the member data and the retrieved context only, with an exact quote for every CRA citation. Member figures are stated exactly as given, never recalculated.
 9. **Citation verification.** Each quote is checked against the cited page in code.
 10. **Answer grading.** A separate model judges whether every claim is supported, including whether member figures match the member data exactly.
-11. **Review decision.** `needs_review` is set if any check fails or comes back low, if a required warning is missing, or if any number in the answer has no source. A malformed grade also counts as a failure.
+11. **Review decision.** `needs_review` is set if any check fails or comes back low, if a required warning is missing, or if any number in the answer has no source. A malformed grade also counts as a failure. Each failed check adds a named reason, so a flag always says why.
+12. **Audit record.** The masked question and answer, every check result, the review reasons, the model, the latency and the trace ID are written to `ask_audit_log`.
 
 **2. The MCP tools** (`app/mcp_server.py`) expose the same capabilities to any MCP client. A demo agent (`examples/mcp_agent_demo.py`) discovers the tools at runtime and calls them. It's a demo, not the production path: there, the model passes the member ID to the tools itself, which is exactly what the state graph is built to prevent.
 
@@ -100,7 +107,7 @@ https://github.com/user-attachments/assets/480aa0d3-8f36-4615-89d1-a26f72ce4dac
 
 ## Governance
 
-Regulated finance needs more than a good answer. It needs to show what the system touched and why.
+Regulated finance needs more than a good answer. It needs to show what the system touched, what it decided and why.
 
 | Control | How it works | Where |
 |---|---|---|
@@ -108,10 +115,12 @@ Regulated finance needs more than a good answer. It needs to show what the syste
 | Advice guardrail | Personal investment advice is refused and referred to a licensed advisor | `app/guardrail.py` |
 | Number check | Every number in an answer must appear in the member data, the CRA excerpts or the question, or the answer goes to review | `app/graph.py` |
 | Required warnings | Over-contribution warnings are written in code, required in the answer, and checked before it goes out | `app/graph.py` |
-| Human review flag | Low confidence, failed quote checks, low or malformed grades, missing warnings or unsourced numbers set `needs_review` | `app/graph.py` |
-| PII masking | Recursively masks sensitive keys (SIN, email, phone, address, birth year), regex-redacts SIN and email patterns in free text, and truncates account IDs to their last four digits, all before data reaches the LLM | `app/governance.py` |
+| Human review flag | Low confidence, failed quote checks, low or malformed grades, missing warnings or unsourced numbers set `needs_review`, each with a named reason (`classifier_uncertain`, `low_grade`, `citation_failed`, `unsourced_number`, `missing_notice`) | `app/graph.py` |
+| PII masking | Recursively masks sensitive keys (SIN, email, phone, address, birth year), regex-redacts SIN and email patterns in free text, and truncates account IDs to their last four digits, before data reaches the LLM or an audit record | `app/governance.py` |
 | Row-level security context | Each MCP tool call binds `app.current_member_id` to the transaction with `set_config`. Postgres RLS policies that enforce it are on the roadmap. | `app/governance.py` |
-| Audit trail | Every MCP tool call, successful or failed, writes session ID, actor, tool name, masked input, output summary and status to `agent_audit_log` | `app/governance.py`, `app/mcp_server.py` |
+| Tool audit trail | Every MCP tool call, successful or failed, writes session ID, actor, tool name, masked input, output summary and status to `agent_audit_log` | `app/governance.py`, `app/mcp_server.py` |
+| Decision audit | Every `/ask` answer writes a masked record with category, route, check results, review reasons, model, latency and trace ID to `ask_audit_log` | `app/graph.py`, `app/governance.py` |
+| Tracing | OpenTelemetry spans for the request and every graph node, exported to Jaeger. Spans carry decisions and scores, never question or answer text | `app/tracing.py` |
 
 ## Data model
 
@@ -126,6 +135,7 @@ The operational store is Postgres on Neon, with the pgvector extension. The rule
 | `accounts` | Member accounts linked to products |
 | `transactions` | Contributions and withdrawals |
 | `agent_audit_log` | Append-only record of every MCP tool call |
+| `ask_audit_log` | One masked record per `/ask` answer: review decision, reasons, latency and trace ID |
 | `cra_knowledge_base.documents` | 173 chunks of the CRA guide with 3,072-dimension embeddings |
 | `dim_tfsa_limits`, `fct_boc_policy_rates` | Gold tables synced from the Databricks lakehouse |
 
@@ -204,6 +214,12 @@ Caveats, stated plainly:
 
 **Fail closed.** When a check can't tell whether something is safe (a failed router call, a malformed grade, a missing warning), the answer goes to a human instead of out to the member.
 
+**The audit write fails open, on purpose.** If writing the audit record fails, the member still gets the answer, and the failure is logged and recorded on the trace. The answer is informational, so blocking it would hurt the member without protecting anyone. Actions on a member's money will work the other way: no audit record, no action.
+
+**Every flag carries its reasons.** A bare `needs_review` says something went wrong but not what. Each failed check adds a fixed label, so reviewers know where to look and the audit table can count which check fails most.
+
+**Traces carry decisions, not content.** Spans record the category, route, scores and review reasons, never the question or the answer. Member content stays in the database, masked, where access is controlled.
+
 **The model never does math.** LLMs are unreliable at arithmetic and at remembering yearly limits. Room calculations live in tested Python and SQL.
 
 **Tools over MCP for external clients.** The same tools are available to any MCP client, and governance is enforced at the server, where no client can skip it.
@@ -231,6 +247,10 @@ Caveats, stated plainly:
 **Rules and data kept apart in prompts.** System prompts hold only rules. Member data and CRA excerpts go in the user message, under labels the rules refer to, and are treated as data, not instructions.
 
 ## What broke and how I fixed it
+
+**Every question was answered twice.** The first trace showed the whole graph running two times per request: a leftover second `graph.invoke` line in `orchestrate`. Every answer cost double, and nothing in the output showed it. Tracing did.
+
+**Answers took 78 seconds.** The trace showed one node, generate, taking almost a minute. The model was thinking by default on every call. Turning thinking off cut a full request to 9.4 seconds, and every eval still passed.
 
 **A one-line bug silently routed every question past the guardrail.** During the move to a state graph, the classifier node stored the whole classifier output instead of the category inside it. No question matched "violation", so every question went down the answer path, and the answers still looked plausible. The eval gate scored 0/15 and blocked it.
 
@@ -270,10 +290,11 @@ app/
   ingest.py        PDF → chunks → embeddings → JSON store
   rag.py           Retrieval, answer generation, citation verification, grading, number extraction
   graph.py         Governed LangGraph state graph: the production path behind orchestrate()
+  tracing.py       OpenTelemetry setup and the node-span decorator
   api.py           FastAPI: POST /ask, GET /members, GET /health
   db.py            Postgres connection and schema
   tools.py         TFSA room calculator, member and account lookups
-  governance.py    PII masking, RLS context, audit logging
+  governance.py    PII masking, RLS context, MCP and /ask audit logging
   mcp_server.py    MCP server exposing governed tools
 examples/
   mcp_agent_demo.py  Demo: an agent using the MCP tools (not the production path)
@@ -297,6 +318,7 @@ notebooks/         The original Colab prototype
 | Retrieval | NumPy vector search (hand-written, state graph), pgvector (MCP tool), pypdf, LangChain text splitter |
 | Data | PostgreSQL on Neon (psycopg), Databricks (PySpark, Delta Lake, Unity Catalog) |
 | API and UI | FastAPI, Pydantic, Uvicorn, Streamlit |
+| Observability | OpenTelemetry (FastAPI instrumentation, per-node spans, OTLP export), Jaeger |
 | Testing | pytest, custom eval harness with CI gates |
 | Infrastructure | Docker, Terraform, AWS (ECR, ECS Fargate, VPC, IAM, SSM Parameter Store, CloudWatch) |
 | CI/CD | GitHub Actions, GitHub OIDC, Neon branching |
@@ -334,13 +356,23 @@ streamlit run ui/app.py           # UI on :8501
 
 Pick a member in the UI and ask "How much TFSA room do I have?", or pick "No member" and ask about the rules.
 
-**5. Run the MCP demo agent** (optional)
+**5. Turn on tracing** (optional)
+
+```bash
+docker run -d --name jaeger -p 16686:16686 -p 4317:4317 jaegertracing/all-in-one:latest
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+uvicorn app.api:app --reload
+```
+
+Open Jaeger on :16686 and search for the `truenorth-api` service, or paste a `trace_id` from an `/ask` response or an `ask_audit_log` row. Without the environment variable, tracing is off and the API runs normally.
+
+**6. Run the MCP demo agent** (optional)
 
 ```bash
 python -m examples.mcp_agent_demo
 ```
 
-**6. Test and evaluate**
+**7. Test and evaluate**
 
 ```bash
 pytest tests/                     # deterministic tests
@@ -352,7 +384,8 @@ python -m evals.run_evals         # LLM evals and gates (needs the database for 
 - The room calculator still reads the seeded `annual_limits` table. The gold `dim_tfsa_limits` table reaches Postgres, but the tool doesn't read it yet.
 - The state graph still retrieves from a JSON store, while the MCP search tool uses pgvector.
 - Retrieval is sensitive to phrasing: "Can I hold crypto ETFs?" without "in a TFSA" falls below the relevance threshold.
-- `needs_review` raises a flag, but there's no review queue yet.
+- `needs_review` flags are stored with their reasons in `ask_audit_log`, but there's no reviewer UI yet.
+- Tracing runs locally with Jaeger. The AWS deployment doesn't export traces yet.
 - Postgres row-level security policies aren't enforced yet; member scoping relies on the application.
 - In the MCP demo agent, the model passes the member ID itself, which is why it isn't the production path.
 - The eval sets are small and hand-written.
@@ -360,7 +393,7 @@ python -m evals.run_evals         # LLM evals and gates (needs the database for 
 
 ## Roadmap
 
-- Distributed tracing with OpenTelemetry, with the trace ID recorded in each audit record
+- LLM spans with token counts and cost per request
 - Query rewriting when retrieval is weak, and hybrid keyword + vector search
 - Trajectory evals that check the path through the graph, not just the final answer
 - Postgres row-level security policies with a non-owner database role
