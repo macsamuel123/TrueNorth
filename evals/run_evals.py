@@ -3,7 +3,7 @@ import sys
 import re
 from app.rag import normalize, retrieve
 from app.graph import orchestrate
-from evals.eval_set import eval_set, router_eval_set, member_eval_set
+from evals.eval_set import eval_set, router_eval_set, member_eval_set,trajectory_eval_set
 from app.guardrail import route_message
 from app.rag import numbers_in
 
@@ -11,6 +11,7 @@ GUARDRAIL_MIN = 14
 ROUTER_MIN = 9
 ANSWER_MIN=4
 MEMBER_MIN=7
+TRAJECTORY_MIN=8
 
 
 def run_eval(eval_set):
@@ -41,6 +42,21 @@ def run_router_eval(router_eval_set):
 
     print(f"Router accuracy: {correct}/{len(router_eval_set)}")
     return correct
+
+def run_trajectory_eval(trajectory_eval_set):
+    passed = 0
+    for ex in trajectory_eval_set:
+        result = orchestrate(ex["question"], ex["member_id"])
+        got = result["path"]
+        if got == ex["path"]:
+            passed += 1
+        else:
+            print(f"FAIL: {ex['question']} (member {ex['member_id']})")
+            print(f"  expected: {ex['path']}")
+            print(f"  got:      {got}")
+
+    print(f"Trajectory evals: {passed}/{len(trajectory_eval_set)}")
+    return passed
 
 def run_member_eval(member_eval_set):
     correct = 0
@@ -116,3 +132,8 @@ if __name__ == "__main__":
     if member_correct < MEMBER_MIN:
         print(f"GATE FAILED: members {member_correct}/{len(member_eval_set)} < {MEMBER_MIN}")
         sys.exit(1)
+
+    trajectory_score = run_trajectory_eval(trajectory_eval_set)
+    if trajectory_score < TRAJECTORY_MIN:
+        print(f"GATE FAILED: trajectory {trajectory_score} < {TRAJECTORY_MIN}")
+        failed = True

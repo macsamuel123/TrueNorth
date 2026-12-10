@@ -13,7 +13,8 @@ from opentelemetry import trace
 import time
 from app.governance import log_ask, mask_pii
 import logging
-
+from typing import Annotated
+import operator
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ class TrueNorthState(TypedDict, total=False):
     needs_member_data: bool
     member_facts: Optional[dict]
     review_reasons: list
+    path: Annotated[list, operator.add]
 
 def retrieve_node(state: TrueNorthState) -> dict:
     # Search with the question, plus the excess-tax topic when the member is over-contributed
@@ -210,11 +212,12 @@ graph = builder.compile()
 
 def make_result(question, category=None, answer=None, citations=None,
                 verified=None, grade=None, needs_review=False,
-                review_reasons=None, trace_id=None):
+                review_reasons=None, trace_id=None, path=None):
     return {"question": question, "category": category, "answer": answer,
             "citations": citations or [], "verified": verified,
             "grade": grade, "needs_review": needs_review,
-            "review_reasons": review_reasons or [], "trace_id": trace_id}
+            "review_reasons": review_reasons or [], "trace_id": trace_id, 
+            "path": path or []}
 
 def orchestrate(question, member_id=None):
     with tracer.start_as_current_span("truenorth.ask") as span:
@@ -266,5 +269,6 @@ def orchestrate(question, member_id=None):
         needs_review=state.get("needs_review", False),
         review_reasons=state.get("review_reasons", []),
         trace_id=trace_id,
+        path=state.get("path", [])
     )
 

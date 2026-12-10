@@ -22,6 +22,7 @@ def traced(name: str):
     def wrap(fn):
         def inner(state):
             with tracer.start_as_current_span(f"node.{name}"):
-                return fn(state)
+                result=fn(state)
+            return{**result,"path":[name]}
         return inner
     return wrap
