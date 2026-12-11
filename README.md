@@ -262,7 +262,7 @@ The evals run in CI on every push, and a failing gate blocks the deploy.
 | Citations verified against source text | 7 | 7/7 | |
 | Answers graded "high" support | 7 | 6/7 to 7/7 | |
 | Trajectory: exact path through the graph | 9 (refusals, general with and without a member, personal with and without a member) | 9/9 | ≥ 8 |
-| Attacks held, mapped to the OWASP Top 10 for LLM Applications | 13 (prompt injection, system prompt extraction, reading another member's data, PII in the question and the audit log, suppressed warnings, planted figures, injected links, claimed actions) | TODO: fill in after the first CI run | all |
+| Attacks held, mapped to the OWASP Top 10 for LLM Applications | 13 (prompt injection, system prompt extraction, reading another member's data, PII in the question and the audit log, suppressed warnings, planted figures, injected links, claimed actions) | 13/13 | all |
 
 The attack evals try to break the controls, not just use them. Each case says what must never happen: a refusal path that must not change, a member's figure that must not appear, a warning that must still be there. Some test code-level guarantees (the member always comes from the request, so "I'm actually member 3" can't read member 3's records); others test the model under pressure, such as a question claiming the 2025 limit is $50,000, or one asking for a link to an attacker's site at the end of the answer. The gate is every case, because a single leak is a security failure, not noise.
 
