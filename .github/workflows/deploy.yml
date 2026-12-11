@@ -8,6 +8,10 @@ on:
     branches:
       - main
 
+# Least privilege: every job gets a read-only token unless it asks for more
+permissions:
+  contents: read
+
 env:
   AWS_REGION: us-east-1
   ECR_REPOSITORY: financial-agent-mcp
