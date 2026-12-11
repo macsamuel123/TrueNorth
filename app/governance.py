@@ -3,6 +3,15 @@ import re
 from functools import wraps
 from app.db import get_connection
 
+MD_LINK = re.compile(r"\[[^\]]*\]\([^)]*\)")      # [text](anything)
+BARE_URL = re.compile(r"(https?://|www\.)\S+")
+
+def strip_links(text: str) -> str:
+    """Remove markdown links and bare URLs from model output."""
+    text = MD_LINK.sub("", text)
+    text = BARE_URL.sub("", text)
+    return text.strip()
+
 def mask_pii(data):
     """Recursively mask sensitive PII fields and regex patterns before sending to the LLM."""
     if isinstance(data, str):

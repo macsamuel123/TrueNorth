@@ -11,7 +11,7 @@ from langgraph.graph import StateGraph, START, END
 from app.tracing import traced,tracer
 from opentelemetry import trace
 import time
-from app.governance import log_ask, mask_pii
+from app.governance import log_ask, mask_pii,strip_links
 import logging
 from typing import Annotated
 import operator
@@ -105,7 +105,10 @@ def decide_node(state: TrueNorthState) -> dict:
     allowed = (numbers_in(state["question"])
                | numbers_in(json.dumps(facts, default=str))
                | numbers_in(" ".join(c["text"] for c in state.get("chunks", []))))
-
+    cleaned = strip_links(final_answer)
+    if cleaned != final_answer:
+        reasons.append("link_removed")
+        final_answer = cleaned
     reasons = []
     if state["review_low"]:
         reasons.append("classifier_uncertain")
@@ -118,7 +121,7 @@ def decide_node(state: TrueNorthState) -> dict:
     notice = facts.get("required_notice")
     if notice and notice not in final_answer:
         reasons.append("missing_notice")
-
+    
     trace.get_current_span().set_attribute("truenorth.review_reasons", reasons)
     return {"final_answer": final_answer, "needs_review": bool(reasons),
             "review_reasons": reasons}

@@ -1,7 +1,7 @@
 from app.tracing import setup_tracing
 setup_tracing("truenorth-api")
 
-from pydantic import BaseModel
+from pydantic import BaseModel,Field
 from fastapi import FastAPI
 from app.graph import orchestrate
 from app.tools import list_members
@@ -13,7 +13,7 @@ app =FastAPI(title="TFSA Assistant")
 FastAPIInstrumentor.instrument_app(app)
 
 class AskRequest(BaseModel):
-    question :str
+    question: str = Field(min_length=1, max_length=1000)
     member_id: int | None =None
 
 @app.post("/ask")
@@ -28,3 +28,5 @@ def health():
 def members():
     with get_connection() as conn:
         return list_members(conn)
+
+

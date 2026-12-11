@@ -109,7 +109,8 @@ resource "aws_ecs_cluster" "cluster" {
 
 resource "aws_ecs_task_definition" "task" {
   family                   = "financial-agent-task"
-  network_mode             = "awsvpc"
+  network_mode             = "awsv
+  pc"
   requires_compatibilities = ["FARGATE"]
   cpu                      = "256"
   memory                   = "512"
