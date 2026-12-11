@@ -14,3 +14,27 @@ variable "desired_count" {
   type        = number
   default     = 0
 }
+
+variable "public_demo" {
+  description = "Create the public HTTPS demo (CloudFront + load balancer). Costs about $16/month while on"
+  type        = bool
+  default     = false
+}
+
+variable "daily_ask_limit" {
+  description = "Most /ask requests the API answers per day (caps LLM spend for the public demo)"
+  type        = number
+  default     = 300
+}
+
+variable "alert_email" {
+  description = "Email for AWS budget alerts. Empty means no budget is created"
+  type        = string
+  default     = ""
+}
+
+variable "monthly_budget_usd" {
+  description = "Monthly AWS budget in USD"
+  type        = string
+  default     = "30"
+}

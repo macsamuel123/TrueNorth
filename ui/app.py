@@ -4,7 +4,8 @@ import os
 
 API_URL = os.getenv("API_URL", "http://localhost:8000")
 JAEGER_UI_URL = os.getenv("JAEGER_UI_URL")   # optional; no link when unset
-API_URL="http://localhost:8000"
+PUBLIC_DEMO = os.getenv("PUBLIC_DEMO", "false").lower() == "true"
+SESSION_LIMIT = 10   # questions per visitor in the public demo
 
 st.title("TrueNorth")
 st.caption("A governed AI financial agent for Canadian accounts")
@@ -31,15 +32,22 @@ if st.button("Ask"):
         if not question:
             st.warning("Type a question first")
             st.stop()
-        else:
-            try:
-             response = requests.post(f"{API_URL}/ask",
-                         json={"question": question, "member_id": member_id},
-                         timeout=120)
-            except requests.exceptions.RequestException:
-                st.error("Can't reach the assistant right now. Please try again shortly.")
-                st.stop()
+        if PUBLIC_DEMO and st.session_state.get("asked", 0) >= SESSION_LIMIT:
+            st.warning(f"This demo allows {SESSION_LIMIT} questions per visitor. "
+                       "Thanks for trying TrueNorth!")
+            st.stop()
+        st.session_state["asked"] = st.session_state.get("asked", 0) + 1
+        try:
+            response = requests.post(f"{API_URL}/ask",
+                                     json={"question": question, "member_id": member_id},
+                                     timeout=120)
+        except requests.exceptions.RequestException:
+            st.error("Can't reach the assistant right now. Please try again shortly.")
+            st.stop()
 
+    if response.status_code == 429:
+        st.warning(response.json().get("detail", "Daily limit reached. Please try again tomorrow."))
+        st.stop()
     if response.status_code!=200:
         st.error(f"Something went wrong (status{response.status_code})")
         st.stop()

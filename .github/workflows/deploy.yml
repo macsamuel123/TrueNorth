@@ -106,10 +106,61 @@ jobs:
           branch: ci-evals-${{ github.run_id }}-${{ github.run_attempt }}
           api_key: ${{ secrets.NEON_API_KEY }}
 
-  # Job 3: Build Docker Image & Apply Terraform (Only on push to main)
+  # Job 3: Security scans. Secrets block the deploy; code and dependency findings
+  # are reported to the Security tab (switch them to blocking once the baseline is clean)
+  security:
+    name: Security scans (gitleaks, Semgrep, Trivy)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      - name: Checkout repository (full history for secret scanning)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: gitleaks (blocks on any secret, in any commit)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 \
+            git /repo --no-banner --redact --verbose
+
+      - name: Semgrep (Python, secrets, Terraform, Dockerfile rules)
+        run: |
+          pip install semgrep
+          semgrep scan --config p/python --config p/secrets --config p/terraform \
+            --config p/dockerfile --metrics=off --sarif --output semgrep.sarif .
+
+      - name: Trivy (vulnerable dependencies and misconfigurations)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy.sarif
+
+      - name: Upload Semgrep results to the Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+      - name: Upload Trivy results to the Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy.sarif
+          category: trivy
+
+  # Job 4: Build Docker Image & Apply Terraform (Only on push to main)
   deploy-aws:
     name: Build Image & Deploy via Terraform
-    needs: [test-and-eval,evals]
+    needs: [test-and-eval,evals,security]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
 
@@ -151,7 +202,11 @@ jobs:
         env:
           TF_VAR_aws_region: ${{ env.AWS_REGION }}
           TF_VAR_container_image: ${{ steps.build-image.outputs.image }}
-         
+          # Set these as repository variables (Settings > Secrets and variables > Actions > Variables)
+          TF_VAR_desired_count: ${{ vars.DESIRED_COUNT || '0' }}
+          TF_VAR_public_demo: ${{ vars.PUBLIC_DEMO || 'false' }}
+          TF_VAR_alert_email: ${{ vars.ALERT_EMAIL || '' }}
+
         run: |
           terraform init
           terraform apply -auto-approve
