@@ -6,11 +6,12 @@ TrueNorth answers questions about Canadian registered accounts (TFSA, RRSP, FHSA
 
 It started as a hand-built guardrailed RAG assistant over the CRA's TFSA guide. It's now a production-style system: a governed LangGraph state graph that answers rule questions and personal account questions, a governed Postgres data layer fed by a Databricks lakehouse, MCP tools for external agents, an audit record and an OpenTelemetry trace for every answer, CI/CD with unit tests and an LLM quality gate on every push, and infrastructure as code deploying to AWS ECS Fargate.
 
-![TrueNorth answering a question with a cited source](docs/screenshot.png)
+**Live demo:** https://d139s78m4v4cry.cloudfront.net · synthetic members, not financial advice
 
-<img width="600" alt="Live /ask response from the AWS ECS Fargate deployment" src="https://github.com/user-attachments/assets/a2574f48-3d01-49f7-aa58-9f915526b373" />
-
-*Live response from the ECS Fargate deployment: guardrail category, verified citations, grader confidence and audit flag.*
+| The answer | How it was checked |
+|:---:|:---:|
+| <img width="420" alt="TrueNorth answering Priya's TFSA room question with the over-contribution warning" src="docs/demo-answer.png" /> | <img width="420" alt="The path the answer took through the governed graph: classify, route, member data, retrieve, generate, verify quotes, grade, decide" src="docs/demo-path.png" /> |
+| *Priya has over-contributed: code writes the warning, the model explains it* | *Every answer shows the checks it passed and the exact path it took through the graph* |
 
 ## Demo
 
@@ -370,13 +371,13 @@ app/
   mcp_server.py    MCP server exposing governed tools
 examples/
   mcp_agent_demo.py  Demo: an agent using the MCP tools (not the production path)
-ui/app.py          Streamlit front end with member picker
+ui/app.py          Streamlit demo UI: member picker, and the checks, sources and path behind every answer
 script/seed.py     Seeds limits, products and the six planted test members
 script/load_pgvector.py  Loads the embedded CRA chunks into pgvector
-tests/             PII masking and TFSA room tests (CI, on a throwaway Neon branch)
-evals/             Guardrail, answer, router and member evals with CI quality gates
+tests/             PII masking, TFSA room and API input-limit tests (CI, on a throwaway Neon branch)
+evals/             Guardrail, answer, router, member, trajectory and attack evals with CI quality gates
 infra/             Terraform for AWS ECS Fargate
-.github/workflows/ CI/CD: unit tests, eval gate, OIDC deploy
+.github/workflows/ CI/CD: unit tests, eval gate, security scans, OIDC deploy
 notebooks/         The original Colab prototype
 ```
 
