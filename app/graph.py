@@ -105,11 +105,11 @@ def decide_node(state: TrueNorthState) -> dict:
     allowed = (numbers_in(state["question"])
                | numbers_in(json.dumps(facts, default=str))
                | numbers_in(" ".join(c["text"] for c in state.get("chunks", []))))
+    reasons = []
     cleaned = strip_links(final_answer)
     if cleaned != final_answer:
         reasons.append("link_removed")
         final_answer = cleaned
-    reasons = []
     if state["review_low"]:
         reasons.append("classifier_uncertain")
     if grade is None or grade.get("confidence") not in ("high", "medium"):

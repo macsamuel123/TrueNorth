@@ -6,6 +6,11 @@ from app.db import get_connection
 MD_LINK = re.compile(r"\[[^\]]*\]\([^)]*\)")      # [text](anything)
 BARE_URL = re.compile(r"(https?://|www\.)\S+")
 
+# Bounded quantifiers (RFC 5321 length limits) keep matching linear: an unbounded
+# [..]+@ retries from every position, so a long run with no "@" took quadratic time (ReDoS)
+SIN_PATTERN = re.compile(r"\b\d{3}[-\s]?\d{3}[-\s]?\d{3}\b")
+EMAIL_PATTERN = re.compile(r"[A-Za-z0-9_.+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8}")
+
 def strip_links(text: str) -> str:
     """Remove markdown links and bare URLs from model output."""
     text = MD_LINK.sub("", text)
@@ -16,9 +21,9 @@ def mask_pii(data):
     """Recursively mask sensitive PII fields and regex patterns before sending to the LLM."""
     if isinstance(data, str):
         # Mask Canadian SIN patterns (e.g., 123-456-789 or 123 456 789)
-        data = re.sub(r'\b\d{3}[-\s]?\d{3}[-\s]?\d{3}\b', '[REDACTED-SIN]', data)
+        data = SIN_PATTERN.sub('[REDACTED-SIN]', data)
         # Mask email addresses
-        data = re.sub(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', '[REDACTED-EMAIL]', data)
+        data = EMAIL_PATTERN.sub('[REDACTED-EMAIL]', data)
         return data
     elif isinstance(data, dict):
         masked = {}

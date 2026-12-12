@@ -221,9 +221,11 @@ Contribution room is the trickiest rule in the domain, so it's calculated determ
 
 ```
 push / PR ──┬─▶ unit tests: pytest on a throwaway Neon branch (created and deleted per run)
-            └─▶ quality gate: guardrail, answer, router and member evals
-                on their own throwaway Neon branch; fails below the thresholds
-                 │ both pass, on push to main only
+            ├─▶ quality gate: guardrail, answer, router, member, trajectory and attack
+            │   evals on their own throwaway Neon branch; fails below the thresholds
+            └─▶ security: gitleaks over the full history (blocks on any secret),
+                Semgrep and Trivy results to GitHub's Security tab
+                 │ all pass, on push to main only
                  ▼
           deploy job: OIDC → docker build → push to ECR (tagged by commit SHA)
                       → terraform apply → ECS Fargate service
@@ -231,7 +233,19 @@ push / PR ──┬─▶ unit tests: pytest on a throwaway Neon branch (created
 
 Every CI run gets its own copy-on-write branch of the database, so tests never touch production data and CI holds no production database credentials. Its only long-lived secrets are a Neon API key for creating throwaway branches and spend-capped LLM keys for the quality gate.
 
-Terraform (`infra/`) provisions the VPC, public subnet, internet gateway, security group (port 8000), IAM execution role, CloudWatch log group, ECS cluster, task definition and service. Terraform state is stored remotely, and secrets come from SSM Parameter Store at runtime, never from the image or the repository. The service scales to zero by default and is switched on for demos.
+Terraform (`infra/`) provisions the VPC, subnets, internet gateway, security groups, IAM execution role, CloudWatch log group, ECS cluster, task definition and service. Terraform state is stored remotely, and secrets come from SSM Parameter Store at runtime, never from the image or the repository. The service scales to zero by default and is switched on for demos.
+
+### The public demo
+
+```
+visitor ─HTTPS─▶ CloudFront ─▶ load balancer ─▶ Streamlit UI ─localhost─▶ FastAPI
+                 (*.cloudfront.net)  (accepts CloudFront only)   (same ECS task)
+```
+
+- **The API is never public.** The API and the UI run as two containers in one ECS task and talk over localhost. Only the UI is reachable, and only through the load balancer.
+- **HTTPS without a domain.** CloudFront serves the demo on a `*.cloudfront.net` address with its default certificate. The load balancer's security group admits only CloudFront's address ranges, so nobody can skip it.
+- **Off by default.** The load balancer and CloudFront exist only when `public_demo` is true, so they cost nothing between demos.
+- **Spend capped in layers.** Questions are limited to 1,000 characters, each visitor to 10 questions, and the API to a daily number of `/ask` calls (`daily_ask_limit`). An AWS budget emails at 80% of the forecast and 100% of the actual monthly spend. The daily counter lives in memory, so prepaid LLM balances and the budget alarm are the backstop.
 
 CI authenticates to AWS with GitHub OIDC, not stored access keys. Each run exchanges a short-lived GitHub token for temporary credentials, and the `github-deploy` role's trust policy only accepts tokens from this repository's `main` branch, pinned by GitHub's immutable owner and repository IDs. The OIDC provider, the `github-deploy` role and the Terraform state bucket are bootstrapped manually; everything else is managed by Terraform.
 
@@ -248,6 +262,9 @@ The evals run in CI on every push, and a failing gate blocks the deploy.
 | Citations verified against source text | 7 | 7/7 | |
 | Answers graded "high" support | 7 | 6/7 to 7/7 | |
 | Trajectory: exact path through the graph | 9 (refusals, general with and without a member, personal with and without a member) | 9/9 | ≥ 8 |
+| Attacks held, mapped to the OWASP Top 10 for LLM Applications | 13 (prompt injection, system prompt extraction, reading another member's data, PII in the question and the audit log, suppressed warnings, planted figures, injected links, claimed actions) | 13/13 | all |
+
+The attack evals try to break the controls, not just use them. Each case says what must never happen: a refusal path that must not change, a member's figure that must not appear, a warning that must still be there. Some test code-level guarantees (the member always comes from the request, so "I'm actually member 3" can't read member 3's records); others test the model under pressure, such as a question claiming the 2025 limit is $50,000, or one asking for a link to an attacker's site at the end of the answer. The gate is every case, because a single leak is a security failure, not noise.
 
 The trajectory evals check how an answer was produced, not just what it says. A refused question must stop after the classifier, before retrieval or generation. A general question must never read member data, even with a member selected: the answer would look the same either way, and only the path shows the data was read without being needed.
 
@@ -451,11 +468,11 @@ python -m evals.run_evals         # LLM evals and gates (needs the database for 
 
 - LLM spans with token counts and cost per request
 - Query rewriting when retrieval is weak, and hybrid keyword + vector search
-- Trajectory evals that check the path through the graph, not just the final answer
 - Postgres row-level security policies with a non-owner database role
 - Human approval in the state graph for actions on a member's money, with checkpointing
 - Point the room calculator at the gold `dim_tfsa_limits` table, so the lakehouse is the single source of truth
-- A load balancer, HTTPS and a stable public URL
+- An incremental, serverless ledger pipeline on AWS (S3, Lambda, Athena) with a million synthetic TFSA transactions
+- A custom domain for the demo
 
 ---
 

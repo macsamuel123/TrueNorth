@@ -55,13 +55,8 @@ resource "aws_security_group" "ecs_sg" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
-    ingress {
-    description = "API"
-    from_port   = 8000
-    to_port     = 8000
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
+  # No public ingress: the API is reached only by the UI over localhost, and the
+  # UI only by the demo load balancer (see demo.tf)
 }
 
 # 2. IAM Roles for ECS Execution
@@ -109,11 +104,10 @@ resource "aws_ecs_cluster" "cluster" {
 
 resource "aws_ecs_task_definition" "task" {
   family                   = "financial-agent-task"
-  network_mode             = "awsv
-  pc"
+  network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = "256"
-  memory                   = "512"
+  cpu                      = "512"
+  memory                   = "1024"
   execution_role_arn       = aws_iam_role.ecs_execution_role.arn
 
   container_definitions = jsonencode([
@@ -123,6 +117,9 @@ resource "aws_ecs_task_definition" "task" {
       essential = true
             portMappings = [
         { containerPort = 8000, protocol = "tcp" }
+      ]
+      environment = [
+        { name = "DAILY_ASK_LIMIT", value = tostring(var.daily_ask_limit) }
       ]
       healthCheck = {
         command     = ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\" || exit 1"]
@@ -142,6 +139,33 @@ resource "aws_ecs_task_definition" "task" {
           "awslogs-group"         = aws_cloudwatch_log_group.agent.name
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = "agent"
+        }
+      }
+    },
+    {
+      # Same image, second process: the Streamlit UI, talking to the API over localhost
+      name      = "ui"
+      image     = var.container_image
+      essential = true
+      command = ["streamlit", "run", "ui/app.py", "--server.port=8501",
+        "--server.address=0.0.0.0", "--server.headless=true",
+      "--browser.gatherUsageStats=false"]
+      portMappings = [
+        { containerPort = 8501, protocol = "tcp" }
+      ]
+      environment = [
+        { name = "API_URL", value = "http://localhost:8000" },
+        { name = "PUBLIC_DEMO", value = tostring(var.public_demo) }
+      ]
+      dependsOn = [
+        { containerName = "agent-mcp", condition = "HEALTHY" }
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.agent.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "ui"
         }
       }
     }
@@ -169,6 +193,17 @@ resource "aws_ecs_service" "api" {
     security_groups  = [aws_security_group.ecs_sg.id]
     assign_public_ip = true
   }
+
+  dynamic "load_balancer" {
+    for_each = var.public_demo ? [1] : []
+    content {
+      target_group_arn = aws_lb_target_group.ui[0].arn
+      container_name   = "ui"
+      container_port   = 8501
+    }
+  }
+
+  depends_on = [aws_lb_listener.http]
 
   deployment_minimum_healthy_percent = 0
   deployment_maximum_percent         = 100

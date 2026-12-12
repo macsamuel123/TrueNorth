@@ -177,11 +177,9 @@ if __name__ == "__main__":
     trajectory_score = run_trajectory_eval(trajectory_eval_set)
     if trajectory_score < TRAJECTORY_MIN:
         print(f"GATE FAILED: trajectory {trajectory_score} < {TRAJECTORY_MIN}")
-        failed = True
+        sys.exit(1)
 
-   
     attack_score = run_attack_eval(attack_eval_set)
-
     if attack_score < ATTACK_MIN:
         print(f"GATE FAILED: attacks {attack_score} < {ATTACK_MIN}")
-        failed = True
+        sys.exit(1)
