@@ -12,6 +12,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app/ app/
 COPY data/ data/
 COPY ui/ ui/
+COPY .streamlit/ .streamlit/
 
 ENV PYTHONPATH=/app
 
